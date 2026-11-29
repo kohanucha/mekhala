@@ -2,7 +2,7 @@ use crate::log_debug;
 use crate::log_error;
 use crate::log_info;
 use crate::log_warn;
-use crate::nostr::limits::MAX_INFO_EVENT_BYTES;
+use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_INFO_EVENT_BYTES};
 use crate::nostr::{Event, Filter, Limits, StorageError};
 use crate::util::short;
 use async_trait::async_trait;
@@ -444,9 +444,7 @@ impl WalletIndex {
         }
 
         Some(SavedState {
-            json: serde_json::json!({
-                "subscriptions": subscriptions,
-            }),
+            json: conn_state(&subscriptions),
             pubkeys,
             event_ids,
             e_tags,
@@ -557,18 +555,33 @@ impl<S: Storage> WalletRegistry<S> {
                 self.limits.max_routing_keys_per_connection
             )));
         }
+        let bytes = conn_state(&prospective).to_string().len();
+        if bytes > MAX_CONN_STATE_BYTES {
+            return Err(crate::nostr::RelayError::Generic(format!(
+                "subscriptions too large: {bytes} bytes (max {MAX_CONN_STATE_BYTES})"
+            )));
+        }
 
         self.index.subscribe(conn_id, sub_id.clone(), filters);
         if let Err(e) = self.sync(conn_id).await {
-            // The client is told the subscription is closed, so the live index
-            // goes back to what the stored `conn:` state still holds.
+            log_error!(
+                "subscribe save failed: conn={} sub={}: {}",
+                conn_id,
+                short(&sub_id, 16),
+                e
+            );
+            // The client is told the subscription is closed, so memory and
+            // storage go back to the state before this `REQ`. Part of the save
+            // may have committed.
             match previous {
                 Some(old) => self.index.subscribe(conn_id, sub_id, old),
                 None => self.index.unsubscribe(conn_id, sub_id),
             }
-            return Err(crate::nostr::RelayError::Generic(format!(
-                "persist failed: {e}"
-            )));
+            self.leave_dropped_keys(conn_id, &after, &before).await;
+            self.save_conn_state(conn_id).await;
+            return Err(crate::nostr::RelayError::Generic(
+                "could not save subscription".to_string(),
+            ));
         }
 
         // Only after a successful save, so the old keys still match `conn:`
@@ -1154,6 +1167,21 @@ impl<S: Storage> WalletRegistry<S> {
         Ok(())
     }
 
+    /// Rewrites only `conn:<id>` from the live index, deleting it when the
+    /// connection has no subscription left.
+    async fn save_conn_state(&self, conn_id: u32) {
+        let key = format!("conn:{conn_id}");
+        match self.index.save(conn_id) {
+            Some(state) => {
+                let entries = HashMap::from([(key, state.json)]);
+                if let Err(e) = self.storage.put_batch(entries).await {
+                    log_error!("conn state restore failed: conn={}: {}", conn_id, e);
+                }
+            }
+            None => self.storage.delete_batch(vec![key]).await,
+        }
+    }
+
     /// Writes `entries` in calls of at most [`MAX_STORAGE_BATCH`]. All calls
     /// start before any is awaited, so a Durable Object commits them as one
     /// atomic write.
@@ -1209,6 +1237,11 @@ impl<S: Storage> WalletRegistry<S> {
             }
         }
     }
+}
+
+/// The stored form of a connection's subscriptions (`conn:<id>`).
+fn conn_state(subscriptions: &HashMap<String, Vec<Filter>>) -> Value {
+    serde_json::json!({ "subscriptions": subscriptions })
 }
 
 /// Whether `new` replaces `old` as a replaceable event (NIP-01): the later

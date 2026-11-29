@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 /// the persisted connection snapshot, so they need a ceiling.
 pub const MAX_SUB_ID_LENGTH: usize = 128;
 
+/// Largest stored state of one connection (`conn:<id>`, every subscription
+/// with its filters). A real NWC client needs a few hundred bytes; without a
+/// ceiling the snapshot could pass the 2 MB Durable Object value limit, and
+/// every save after that would fail.
+pub const MAX_CONN_STATE_BYTES: usize = 65_536;
+
 /// Largest kind 13194 info event accepted, measured as stored JSON. A real one
 /// is a method list and two short tags, well under 1 KiB. Anyone may publish
 /// one, so this keeps the whole cache small: 1,000 events stay under 4 MiB.

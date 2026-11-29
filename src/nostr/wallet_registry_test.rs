@@ -676,14 +676,10 @@ fn test_subscribe_rejected_on_storage_failure() {
             .await;
 
         assert!(result.is_err());
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("persist failed"),
-            "expected persist failure, got: {err}"
-        );
-        assert!(
-            err.contains("mock storage unavailable"),
-            "expected mock error message, got: {err}"
+        // The storage error stays in the log; the client gets a fixed text.
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "error: could not save subscription"
         );
     });
 }
@@ -3142,4 +3138,148 @@ fn test_routing_keys_share_one_copy_of_a_subscription() {
     assert!(index.subscriptions.is_empty());
     assert!(index.handles.is_empty());
     assert!(index.pk_index.is_empty());
+}
+
+fn hex_authors(labels: impl Iterator<Item = String>) -> Vec<Filter> {
+    vec![Filter {
+        kinds: Some(vec![23195]),
+        authors: Some(
+            labels
+                .map(|l| crate::common::test_helpers::hex_key(&l))
+                .collect(),
+        ),
+        ..Default::default()
+    }]
+}
+
+#[test]
+fn test_subscription_state_over_the_size_cap_is_refused_before_saving() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+
+        // ~67 bytes per author value: 900 fit in 64 KiB, 1000 do not.
+        let fits = hex_authors((0..900).map(|i| format!("a{i}")));
+        assert!(registry.subscribe(1, "fits".into(), fits).await.is_ok());
+        let before = stored_keys(&registry).len();
+
+        let too_big = hex_authors((0..1000).map(|i| format!("b{i}")));
+        let err = registry
+            .subscribe(2, "big".into(), too_big)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.starts_with("error: subscriptions too large"), "{err}");
+        assert_eq!(
+            stored_keys(&registry).len(),
+            before,
+            "nothing may be written"
+        );
+        assert!(!registry.index.has_subscription(2, "big"));
+    });
+}
+
+/// `MockStorage` whose puts fail by content once armed: either the put that
+/// carries `conn:` or every put that does not. A save split over several puts
+/// can then commit only in part, as a real store might.
+struct PartialFailure {
+    inner: MockStorage,
+    /// `Some(true)`: fail the put holding `conn:`; `Some(false)`: fail the others.
+    fail_conn_put: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Storage for PartialFailure {
+    async fn get(&self, key: &str) -> Option<Value> {
+        self.inner.get(key).await
+    }
+    async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
+        let holds_conn = entries.keys().any(|k| k.starts_with("conn:"));
+        if self.fail_conn_put.get() == Some(holds_conn) {
+            return Err(StorageError::from("partial failure"));
+        }
+        self.inner.put_batch(entries).await
+    }
+    async fn delete_batch(&self, keys: Vec<String>) {
+        self.inner.delete_batch(keys).await;
+    }
+    async fn list_page(
+        &self,
+        prefix: &str,
+        start_after: Option<&str>,
+        limit: usize,
+    ) -> Vec<(String, Value)> {
+        self.inner.list_page(prefix, start_after, limit).await
+    }
+}
+
+/// After a save that committed only in part, storage holds what it held
+/// before the `REQ`: the client was told the subscription is closed.
+#[test]
+fn test_failed_save_leaves_storage_as_it_was() {
+    futures::executor::block_on(async {
+        for fail_conn_put in [true, false] {
+            let fail = std::rc::Rc::new(std::cell::Cell::new(None));
+            let storage = PartialFailure {
+                inner: MockStorage::new(),
+                fail_conn_put: std::rc::Rc::clone(&fail),
+            };
+            let data = storage.inner.data.clone();
+            let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
+            let old = hex_authors(std::iter::once("kept".to_string()));
+            registry.subscribe(1, "old".into(), old).await.unwrap();
+            let snapshot_before = data.lock().unwrap().get("conn:1").cloned();
+
+            // 200 new keys: the save is split over two puts, one of which fails.
+            fail.set(Some(fail_conn_put));
+            let new = hex_authors((0..200).map(|i| format!("new{i}")));
+            assert!(registry.subscribe(1, "new".into(), new).await.is_err());
+            fail.set(None);
+
+            let data = data.lock().unwrap();
+            let kept = format!("pk:{}", crate::common::test_helpers::hex_key("kept"));
+            assert_eq!(data.get(&kept), Some(&serde_json::json!([1])));
+            let leftovers: Vec<&String> = data
+                .keys()
+                .filter(|k| k.starts_with("pk:") && **k != kept)
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "fail_conn_put={fail_conn_put}: {leftovers:?}"
+            );
+            assert_eq!(
+                data.get("conn:1"),
+                snapshot_before.as_ref(),
+                "fail_conn_put={fail_conn_put}"
+            );
+        }
+    });
+}
+
+/// State of exactly `MAX_CONN_STATE_BYTES` is accepted; one byte more is not.
+#[test]
+fn test_subscription_state_size_cap_boundary() {
+    futures::executor::block_on(async {
+        let size = |sub_id: &str, filters: &Vec<Filter>| {
+            conn_state(&HashMap::from([(sub_id.to_string(), filters.clone())]))
+                .to_string()
+                .len()
+        };
+        // 900 authors are well under the cap (see the test above).
+        let mut authors = 900;
+        while size("", &hex_authors((0..authors + 1).map(|i| format!("c{i}"))))
+            < MAX_CONN_STATE_BYTES
+        {
+            authors += 1;
+        }
+        let filters = hex_authors((0..authors).map(|i| format!("c{i}")));
+        let pad = MAX_CONN_STATE_BYTES - size("", &filters);
+        let exact = "x".repeat(pad);
+        assert_eq!(size(&exact, &filters), MAX_CONN_STATE_BYTES);
+
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        let over = format!("{exact}y");
+        assert!(registry.subscribe(1, over, filters.clone()).await.is_err());
+        assert!(registry.subscribe(1, exact, filters).await.is_ok());
+    });
 }
