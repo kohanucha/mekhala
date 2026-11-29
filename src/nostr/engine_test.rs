@@ -763,10 +763,7 @@ fn test_handle_req_returns_closed_on_storage_failure() {
                 match message {
                     RelayMessage::Closed(sub_id, reason) => {
                         assert_eq!(sub_id, "sub1");
-                        assert!(
-                            reason.contains("persist failed"),
-                            "reason should mention persist failure, got: {reason}"
-                        );
+                        assert_eq!(reason, "error: could not save subscription");
                     }
                     other => panic!("expected CLOSED, got: {other:?}"),
                 }
@@ -810,10 +807,7 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
                 match message {
                     RelayMessage::Closed(sub_id, reason) => {
                         assert_eq!(sub_id, "sub1");
-                        assert!(
-                            reason.contains("persist failed"),
-                            "reason should mention persist failure, got: {reason}"
-                        );
+                        assert_eq!(reason, "error: could not save subscription");
                     }
                     other => panic!("expected CLOSED, got: {other:?}"),
                 }
