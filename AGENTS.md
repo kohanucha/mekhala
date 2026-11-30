@@ -290,8 +290,8 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 - Prefer **standalone functions** over inherent methods for test helpers (e.g. `fn new_engine()` instead of `impl NostrEngine<MockStorage> { pub fn new() }`).
 
 ### Time mocking
-- `TEST_TIME` thread_local, `test_now()`, and `set_test_time()` live in `engine_test.rs`.
-- Available to all tests in that file via direct module scope.
+- `TEST_TIME` thread_local, `test_now()`, and `set_test_time()` live in
+  `src/common/test_helpers.rs`; import them from there.
 
 ### Integration suite (`test/`)
 - `test/run-all.js` orchestrates everything; remote runs (`node run-all.js host`)

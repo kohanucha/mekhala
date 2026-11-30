@@ -105,8 +105,8 @@ export async function testInfoCacheCap() {
       );
       console.log("✅ Cap kept the two newest info events and dropped the oldest.");
 
-      // Eviction must not leave the evicted event's aliases behind: a `#p`
-      // subscriber would otherwise get nothing while the key lingers.
+      // Eviction removes the event from storage and memory alike, so a second
+      // request must not bring it back.
       check(
         (await fetchInfo(reader, "oldest-again", wallets[0].pk)).length === 0,
         "an evicted event must not come back on a second request",

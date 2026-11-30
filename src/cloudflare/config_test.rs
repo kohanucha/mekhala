@@ -29,9 +29,6 @@ fn test_parse_opt_empty_uses_default() {
 }
 
 #[test]
-fn test_from_env_defaults() {}
-
-#[test]
 fn test_parse_opt_u64_valid() {
     assert_eq!(
         CloudflareConfig::parse_opt_u64(Some("2592000".into()), 42),
