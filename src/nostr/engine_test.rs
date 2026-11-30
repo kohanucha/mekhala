@@ -1887,7 +1887,7 @@ impl crate::nostr::wallet_registry::Storage for InfoReads {
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, serde_json::Value)> {
+    ) -> Result<Vec<(String, serde_json::Value)>, crate::nostr::StorageError> {
         self.inner.list_page(prefix, start_after, limit).await
     }
 }

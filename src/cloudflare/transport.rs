@@ -74,20 +74,18 @@ impl Storage for CloudflareStorage {
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, serde_json::Value)> {
+    ) -> Result<Vec<(String, serde_json::Value)>, crate::nostr::StorageError> {
         // `start` is inclusive; a trailing NUL is the first key after it.
         let start = start_after.map(|key| format!("{key}\0"));
         let mut options = ListOptions::new().prefix(prefix).limit(limit);
         if let Some(start) = start.as_deref() {
             options = options.start(start);
         }
-        let map = match self.storage.list_with_options(options).await {
-            Ok(map) => map,
-            Err(e) => {
-                log_warn!("list_page('{}') failed: {}", prefix, e);
-                return Vec::new();
-            }
-        };
+        let map = self
+            .storage
+            .list_with_options(options)
+            .await
+            .map_err(|e| crate::nostr::StorageError::from(e.to_string()))?;
 
         let mut entries = Vec::new();
         let iterator = map.entries();
@@ -108,7 +106,7 @@ impl Storage for CloudflareStorage {
                 });
             entries.push((key, value));
         }
-        entries
+        Ok(entries)
     }
 }
 
