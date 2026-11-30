@@ -140,7 +140,7 @@ export async function testMessageBudget() {
   // Small enough to spend in a few frames, large enough to be legal traffic.
   const vars = { CONN_MAX_MESSAGES_PER_MINUTE: 6 };
 
-  await withRelay({ port: 8802, vars }, async ({ wsURL }) => {
+  await withRelay({ port: 8802, vars }, async ({ wsURL, log }) => {
     const client = await connect(wsURL);
     const notices = [];
     client.on("message", (data) => {
@@ -156,11 +156,23 @@ export async function testMessageBudget() {
     }
     await wait(500);
 
-    client.send(JSON.stringify(["CLOSE", "one-too-many"]));
+    // The relay logs every REQ it processes. The socket is closed before a
+    // refused frame could be answered, so the log is what shows whether the
+    // frame over the budget was processed at all.
+    client.send(JSON.stringify(["REQ", "one-too-many", WALLET_FILTER]));
     check(
       await closedWithin(client, 5000),
       "a connection over its message budget should have been closed",
     );
+    // Log lines arrive late: wait until the last frame inside the budget is
+    // logged, then give the refused one the same time to show up.
+    const deadline = Date.now() + 10_000;
+    while (!log().includes("RECV CLOSE sub=missing-5") && Date.now() < deadline) {
+      await wait(250);
+    }
+    check(log().includes("RECV CLOSE sub=missing-5"), "the frames inside the budget were not logged");
+    await wait(1500);
+    check(!log().includes("sub=one-too-many"), "the frame over the budget was processed");
     check(
       notices.some((notice) => notice.includes("rate limited")),
       `the relay should say why it closed, got ${JSON.stringify(notices)}`,
@@ -266,4 +278,57 @@ export async function testOrphanedConnectionCleanup() {
   } finally {
     await rm(persistTo, { recursive: true, force: true });
   }
+}
+
+/**
+ * The address tag the Durable Object counts comes from the Worker, never from
+ * the client: the Worker replaces whatever the client sent under that name.
+ * Two clients at different addresses that forge the same tag must still count
+ * as two, or a client could lock others out by naming their tag.
+ *
+ * wrangler dev reports the same ASN for every local connection, so only the
+ * address half can be checked here.
+ */
+export async function testIdentityHeadersCannotBeForged() {
+  console.log("\n--- Testing that clients cannot set their own identity headers ---");
+
+  const vars = { CONN_MAX_PER_IP: 1 };
+  const forgedTag = { "x-mekhala-client-ip-tag": "forged-tag" };
+
+  await withRelay({ port: 8805, vars }, async ({ wsURL }) => {
+    const first = await connect(wsURL, { ...forgedTag, "CF-Connecting-IP": "203.0.113.20" });
+    const second = await connect(wsURL, { ...forgedTag, "CF-Connecting-IP": "203.0.113.21" });
+    check(
+      first.readyState === WebSocket.OPEN && second.readyState === WebSocket.OPEN,
+      "two addresses forging the same tag should both be admitted",
+    );
+    first.close();
+    second.close();
+    console.log("✅ A forged address tag was replaced by the Worker's own.");
+  });
+}
+
+/**
+ * When the relay is full, the connection idle the longest is the one closed;
+ * a more recently active one keeps its slot.
+ */
+export async function testEvictionPicksTheLongestIdle() {
+  console.log("\n--- Testing that eviction picks the longest-idle connection ---");
+
+  const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 1 };
+
+  await withRelay({ port: 8806, vars }, async ({ wsURL }) => {
+    const older = await connect(wsURL);
+    await wait(2000);
+    const newer = await connect(wsURL);
+    await wait(1500);
+
+    const newcomer = await connect(wsURL);
+    check(await closedWithin(older, 3000), "the longest-idle connection should have been closed");
+    check(newer.readyState === WebSocket.OPEN, "the more recently active connection must keep its slot");
+    console.log("✅ Eviction closed the longest-idle connection.");
+
+    newer.close();
+    newcomer.close();
+  });
 }

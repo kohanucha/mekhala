@@ -9,7 +9,7 @@ import { testNip09Deletion, testNip09KTagDeletion, testNip09BlanketDeletion, tes
 import { testMalformedEventProducesOK, testOversizedEventProducesOK, testOversizedInfoEventRejected, testTagsKeptAsSigned, testTimestampValidation, testProtocolErrors, testLimitEnforcement } from "./event-validation.test.js";
 import { testInfoEventCaching, testKind13194OK, testInfoEventNotRolledBack } from "./info-event-publish.test.js";
 import { testCloseNonExistentSub, testReplaceSubscription, testDuplicateEventPublish, testSubscriptionBeyondOneStorageBatch, testRefusedReqShapes } from "./subscription-edge-cases.test.js";
-import { testPerAddressLimits, testIdleConnectionSweep, testConnectionEviction, testMessageBudget, testOrphanedConnectionCleanup } from "./connection-limits.test.js";
+import { testPerAddressLimits, testIdleConnectionSweep, testConnectionEviction, testMessageBudget, testOrphanedConnectionCleanup, testIdentityHeadersCannotBeForged, testEvictionPicksTheLongestIdle } from "./connection-limits.test.js";
 import { runSdkConformance } from "./conformance.test.js";
 import { testRestartPersistence } from "./restart-persistence.test.js";
 import { testInfoCacheCap, testInfoCacheCapAcrossPages, testInfoCacheExpiry } from "./info-cache.test.js";
@@ -61,6 +61,8 @@ async function runAll() {
       await testPerAddressLimits();
       await testIdleConnectionSweep();
       await testConnectionEviction();
+      await testEvictionPicksTheLongestIdle();
+      await testIdentityHeadersCannotBeForged();
       await testMessageBudget();
       await testOrphanedConnectionCleanup();
       await testAuthModes();

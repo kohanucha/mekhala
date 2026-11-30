@@ -1,4 +1,5 @@
 import { HTTP_URL, baseURL, httpProtocol, relaySecret } from "./env.js";
+import { refused } from "./relay-harness.js";
 
 export async function testAuth() {
   if (
@@ -29,6 +30,23 @@ export async function testAuth() {
     );
   }
   console.log("✅ Authentication rejection passed.");
+
+  // The secret is checked before the upgrade, so a WebSocket gets no further
+  // than a plain request does.
+  const wsProtocol = httpProtocol === "https://" ? "wss://" : "ws://";
+  for (const path of ["", "wrong-secret"]) {
+    if (!(await refused(`${wsProtocol}${baseURL}/${path}`))) {
+      throw new Error(`Auth failed: a WebSocket to /${path} was accepted without the secret`);
+    }
+  }
+  console.log("✅ WebSocket upgrade without the secret refused.");
+
+  // CORS preflight carries no secret, and answering it reveals nothing.
+  const preflight = await fetch(rootURL, { method: "OPTIONS" });
+  if (preflight.status !== 200) {
+    throw new Error(`OPTIONS without the secret answered ${preflight.status}, expected 200`);
+  }
+  console.log("✅ CORS preflight answered without the secret.");
 }
 
 export async function testNip11() {
