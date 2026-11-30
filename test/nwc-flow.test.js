@@ -40,6 +40,7 @@ export async function testRelay() {
   const pk = getPublicKey(sk);
   let eventKind3;
   let badSigEvent;
+  let eventNoPTag;
 
   return new Promise((resolve, reject) => {
     ws.on("open", async () => {
@@ -60,7 +61,7 @@ export async function testRelay() {
       ws.send(JSON.stringify(["EVENT", badSigEvent]));
 
       console.log("Testing P-tag Enforcement...");
-      const eventNoPTag = finalizeEvent(
+      eventNoPTag = finalizeEvent(
         {
           kind: 23194,
           created_at: Math.floor(Date.now() / 1000),
@@ -86,6 +87,7 @@ export async function testRelay() {
 
     let eoseReceived = false;
     let sigRejected = false;
+    let pTagRejected = false;
     let kind3Rejected = false;
     let routingTested = false;
 
@@ -117,9 +119,18 @@ export async function testRelay() {
           sigRejected = true;
           console.log("✅ Bad signature rejected.");
         }
+
+        if (eventNoPTag && msg[1] === eventNoPTag.id) {
+          if (msg[2] !== false || msg[3] !== "invalid: missing p") {
+            reject(new Error(`request without p answered ${JSON.stringify(msg)}`));
+            return;
+          }
+          pTagRejected = true;
+          console.log("✅ Request without a p tag rejected.");
+        }
       }
 
-      if (eoseReceived && sigRejected && kind3Rejected && !routingTested) {
+      if (eoseReceived && sigRejected && pTagRejected && kind3Rejected && !routingTested) {
         routingTested = true;
         testRouting(ws, sk, pk).then(resolve).catch(reject);
       }
@@ -277,6 +288,8 @@ export async function testStrictValidation() {
   return new Promise((resolve, reject) => {
     const sk = generateSecretKey();
     const pk = getPublicKey(sk);
+    /** Event id → the exact refusal it must get. */
+    const expected = new Map();
 
     ws.on("open", () => {
       console.log("Step 1: Testing rejection of broad NIP-47 REQ...");
@@ -301,6 +314,8 @@ export async function testStrictValidation() {
         },
         sk,
       );
+      expected.set(invalid23195_noE.id, "invalid: missing e");
+      expected.set(invalid23195_noP.id, "invalid: missing p");
       ws.send(JSON.stringify(["EVENT", invalid23195_noE]));
       ws.send(JSON.stringify(["EVENT", invalid23195_noP]));
 
@@ -325,12 +340,14 @@ export async function testStrictValidation() {
         },
         sk,
       );
+      expected.set(invalid23196.id, "invalid: missing p");
+      expected.set(invalid23197.id, "invalid: missing p");
       ws.send(JSON.stringify(["EVENT", invalid23196]));
       ws.send(JSON.stringify(["EVENT", invalid23197]));
     });
 
     let broadRejected = false;
-    let rejectionsCount = 0;
+    const rejected = new Set();
 
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString());
@@ -340,11 +357,16 @@ export async function testStrictValidation() {
         broadRejected = true;
       }
 
-      if (msg[0] === "OK" && msg[2] === false) {
-        rejectionsCount++;
+      if (msg[0] === "OK" && expected.has(msg[1])) {
+        const want = expected.get(msg[1]);
+        if (msg[2] !== false || msg[3] !== want) {
+          reject(new Error(`expected OK false "${want}", got ${JSON.stringify(msg)}`));
+          return;
+        }
+        rejected.add(msg[1]);
       }
 
-      if (broadRejected && rejectionsCount === 4) {
+      if (broadRejected && rejected.size === expected.size) {
         console.log("✅ All malformed NIP-47 events rejected.");
         ws.close();
         resolve();
@@ -354,7 +376,7 @@ export async function testStrictValidation() {
     setTimeout(() => {
       reject(
         new Error(
-          `Strict Validation Timeout. Broad: ${broadRejected}, Rejections: ${rejectionsCount}/4`,
+          `Strict Validation Timeout. Broad: ${broadRejected}, Rejections: ${rejected.size}/${expected.size}`,
         ),
       );
     }, 5000);

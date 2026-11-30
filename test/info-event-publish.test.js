@@ -155,7 +155,10 @@ export async function testInfoEventNotRolledBack() {
       if (msg[0] === "OK" && msg[1] === event.id) {
         clearTimeout(timer);
         ws.off("message", handler);
-        resolve();
+        // Every send here is valid, including the older event sent again:
+        // it is accepted and routed, only not cached.
+        if (msg[2] === true) resolve();
+        else reject(new Error(`info event ${event.id.slice(0, 8)} refused: ${msg[3]}`));
       }
     };
     ws.on("message", handler);

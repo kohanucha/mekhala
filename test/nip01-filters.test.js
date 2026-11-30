@@ -383,3 +383,58 @@ export async function testFilterLimit() {
     setTimeout(() => reject(new Error("Filter limit test timeout")), 5000);
   });
 }
+
+/**
+ * An event outside a filter's `since`/`until` window must not be delivered.
+ * A third subscription without a window shows the event was routed at all.
+ */
+export async function testSinceUntilExclude() {
+  console.log("\n--- Testing since/until exclude events outside the window ---");
+  const ws = new WebSocket(RELAY_URL);
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  await new Promise((resolve, reject) => {
+    ws.on("open", resolve);
+    ws.on("error", reject);
+  });
+  try {
+    const received = [];
+    ws.on("message", (data) => received.push(JSON.parse(data.toString())));
+    const seen = (type, subId) => received.some((m) => m[0] === type && m[1] === subId);
+    const until = async (predicate, what) => {
+      const deadline = Date.now() + 5000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+
+    const now = Math.floor(Date.now() / 1000);
+    const subs = {
+      "starts-later": { kinds: [23194], "#p": [pk], since: now + 600 },
+      "ended-earlier": { kinds: [23194], "#p": [pk], until: now - 600 },
+      control: { kinds: [23194], "#p": [pk] },
+    };
+    for (const [subId, filter] of Object.entries(subs)) {
+      ws.send(JSON.stringify(["REQ", subId, filter]));
+      await until(() => seen("EOSE", subId), `EOSE for ${subId}`);
+    }
+
+    const event = finalizeEvent(
+      { kind: 23194, created_at: now, tags: [["p", pk]], content: "inside no window" },
+      sk,
+    );
+    ws.send(JSON.stringify(["EVENT", event]));
+    await until(() => seen("EVENT", "control"), "the event on the control subscription");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    for (const subId of ["starts-later", "ended-earlier"]) {
+      if (seen("EVENT", subId)) {
+        throw new Error(`${subId} received an event outside its window`);
+      }
+    }
+    console.log("✅ since/until withhold events outside the window.");
+  } finally {
+    ws.close();
+  }
+}
