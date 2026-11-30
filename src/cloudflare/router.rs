@@ -10,6 +10,9 @@ pub async fn run(req: Request, env: Env) -> Result<Response> {
     router
         .get_async("/", handle_request)
         .get_async("/:secret", handle_request)
+        // CORS preflight carries no secret; `handle_request` answers it first.
+        .options_async("/", handle_request)
+        .options_async("/:secret", handle_request)
         .run(req, env)
         .await
 }

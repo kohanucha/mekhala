@@ -43,6 +43,9 @@ cleanup() {
     lsof -ti :8803 2>/dev/null | xargs kill -9 2>/dev/null || true
     # Port 8804 cleanup (from the relay-without-secret test in JS)
     lsof -ti :8804 2>/dev/null | xargs kill -9 2>/dev/null || true
+    # Port 8805/8806 cleanup (forged identity headers, eviction order)
+    lsof -ti :8805 2>/dev/null | xargs kill -9 2>/dev/null || true
+    lsof -ti :8806 2>/dev/null | xargs kill -9 2>/dev/null || true
     echo "Cleanup complete."
     echo "Wrangler logs saved to: $LOG_FILE"
 }
