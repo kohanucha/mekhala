@@ -8,13 +8,18 @@
 # on its own copy of the tree and reuses cached dependency artifacts, so the
 # baseline build stays around 20s.
 #
-# Worker-dependent code (`src/cloudflare/`, `src/lib.rs`) needs a live workerd
-# and is exercised by the integration suite instead, so it is out of scope.
+# Most of `src/cloudflare/` and `src/lib.rs` needs a live workerd and is
+# exercised by the integration suite instead. The three files below are in
+# scope for their pure functions (admission, id blocks, the message budget,
+# address tags, env parsing); their workerd-only functions are excluded below.
 
 examine_globs = [
   "src/auth.rs",
   "src/util/*.rs",
   "src/nostr/*.rs",
+  "src/cloudflare/connection.rs",
+  "src/cloudflare/identity.rs",
+  "src/cloudflare/config.rs",
 ]
 
 # Mutants that cannot change observable behaviour (equivalent), plus mutations
@@ -24,4 +29,9 @@ exclude_re = [
   'replace / with [%*] in now',
   # Equivalent: the body is already `Vec::new()`.
   'on_connect -> Vec<EngineResponse> with vec!\[',
+  # Need a WebSocket, State, Request or Env, which a native test cannot
+  # build. Covered by the integration suite (test/connection-limits.test.js,
+  # test/basic.test.js).
+  'ConnectionRegistry::(accept_and_register|insert_active|touch|identify|find_ws_by_id|len|send)\b',
+  '\b(attachment_of|from_edge|from_headers|stamp|CloudflareConfig::from_env)\b',
 ]

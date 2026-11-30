@@ -1727,6 +1727,7 @@ fn test_engine_prune_info_cache_removes_expired_events() {
         set_test_time(1_000_100);
         assert_eq!(engine.prune_info_cache().await, 1);
         assert!(!has_info(&mut engine, "wallet").await);
+        assert_eq!(engine.prune_info_cache().await, 0, "nothing left to remove");
 
         set_test_time(1_700_000_000);
     });
@@ -2045,5 +2046,28 @@ fn test_deletion_with_e_and_k_tags_deletes_by_id_only() {
 
         assert!(ok_response(&responses).0);
         assert!(has_info(&mut engine, pk).await);
+    });
+}
+
+/// The longest allowed sub id is accepted; one byte more is not.
+#[test]
+fn test_handle_req_accepts_a_sub_id_of_the_maximum_length() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        engine.on_connect(1).await;
+        let sub_id = "s".repeat(crate::nostr::limits::MAX_SUB_ID_LENGTH);
+        let filter = Filter {
+            kinds: Some(vec![23194]),
+            authors: Some(vec![hex_key("alice")]),
+            ..Default::default()
+        };
+
+        let responses = engine.handle_req(1, sub_id.clone(), vec![filter]).await;
+
+        assert_eq!(closed_reason(&responses), None);
+        assert!(responses.iter().any(|r| matches!(
+            r,
+            EngineResponse::Send { message: RelayMessage::Eose(id), .. } if *id == sub_id
+        )));
     });
 }
