@@ -3265,13 +3265,16 @@ fn test_subscription_state_size_cap_boundary() {
                 .to_string()
                 .len()
         };
-        // 900 authors are well under the cap (see the test above).
+        // 900 authors are well under the cap (see the test above); 1100 are
+        // well over it, which bounds the search.
         let mut authors = 900;
-        while size("", &hex_authors((0..authors + 1).map(|i| format!("c{i}"))))
-            < MAX_CONN_STATE_BYTES
+        while authors < 1_100
+            && size("", &hex_authors((0..authors + 1).map(|i| format!("c{i}"))))
+                < MAX_CONN_STATE_BYTES
         {
             authors += 1;
         }
+        assert!(authors < 1_100, "no author count reaches the cap");
         let filters = hex_authors((0..authors).map(|i| format!("c{i}")));
         let pad = MAX_CONN_STATE_BYTES - size("", &filters);
         let exact = "x".repeat(pad);
@@ -3467,5 +3470,58 @@ fn test_failed_retired_key_listing_removes_nothing() {
             registry.prune_retired_keys().await,
             RETIRED_KEY_PREFIXES.len()
         );
+    });
+}
+
+/// An event exactly as old as the time to live is still live; it expires the
+/// second after.
+#[test]
+fn test_info_event_at_exactly_the_ttl_is_still_served_and_kept() {
+    futures::executor::block_on(async {
+        set_test_time(1_000_100);
+        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(100), test_now);
+        registry
+            .cache_info(info_at("edge", "wallet", 1_000_000))
+            .await;
+
+        assert_eq!(registry.prune_info_cache().await, 0);
+        assert!(registry.get_info("wallet").await.is_some());
+
+        set_test_time(1_000_101);
+        assert!(registry.get_info("wallet").await.is_none());
+        set_test_time(1_700_000_000);
+    });
+}
+
+/// A cap of `0` means no cap, even while the sweep runs for the time to live;
+/// a cache exactly at its cap is not over it.
+#[test]
+fn test_info_cache_cap_zero_or_reached_evicts_nothing() {
+    futures::executor::block_on(async {
+        set_test_time(1_000_000);
+        let mut uncapped = WalletRegistry::new(MockStorage::new(), expiring(3_600), test_now);
+        let mut at_cap = WalletRegistry::new(
+            MockStorage::new(),
+            Limits {
+                max_info_events: 10,
+                info_ttl_seconds: 3_600,
+                ..Limits::default()
+            },
+            test_now,
+        );
+        // 10 so that one over would evict a tenth (one event), not nothing.
+        for i in 0..10 {
+            let event = info_at(&format!("id{i}"), &format!("w{i}"), 999_000 + i);
+            uncapped.cache_info(event.clone()).await;
+            at_cap.cache_info(event).await;
+        }
+
+        assert_eq!(uncapped.prune_info_cache().await, 0);
+        assert_eq!(at_cap.prune_info_cache().await, 0);
+        for i in 0..10 {
+            assert!(uncapped.get_info(&format!("w{i}")).await.is_some());
+            assert!(at_cap.get_info(&format!("w{i}")).await.is_some());
+        }
+        set_test_time(1_700_000_000);
     });
 }

@@ -901,7 +901,7 @@ impl<S: Storage> WalletRegistry<S> {
         }
 
         let removed = drop.len();
-        if removed > 0 {
+        if !drop.is_empty() {
             log_info!(
                 "info cache trimmed: {} removed (max={}, ttl={}s)",
                 removed,

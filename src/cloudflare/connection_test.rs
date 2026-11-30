@@ -274,3 +274,12 @@ fn test_id_block_refuses_to_wrap() {
         })
     );
 }
+
+#[test]
+fn test_last_seen_reports_the_recorded_activity() {
+    let mut registry = ConnectionRegistry::new();
+    assert_eq!(registry.last_seen(7), None);
+    registry.last_seen.insert(7, 1_234);
+    assert_eq!(registry.last_seen(7), Some(1_234));
+    assert_eq!(registry.last_seen(8), None);
+}

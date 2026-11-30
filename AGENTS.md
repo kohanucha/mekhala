@@ -364,6 +364,11 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
   with `--in-place` took ~25 min; full scope with `-j 8` took 6 min, and the
   60 diff-only mutants took ~2 min.
 - Scope and documented equivalent mutants live in `.cargo/mutants.toml`.
+  `src/cloudflare/connection.rs`, `identity.rs` and `config.rs` are in scope
+  for their pure functions; their functions that need a `WebSocket`, `State`,
+  `Request` or `Env` are excluded there and covered by the integration suite.
+  A new pure function in those files is in scope automatically; a new
+  workerd-only one needs its name added to that exclusion.
   `exclude_re` patterns are matched against `file:line:col: description`, so
   prefer matching the description over line numbers, which shift.
 - `--iterate` matches mutants by `file:line:col: description`; clear
