@@ -10,12 +10,12 @@
 // is "oldest".
 
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { check } from "./lib/assert.js";
-import { now } from "./lib/nostr.js";
-import { until } from "./lib/poll.js";
-import { PORTS } from "./lib/ports.js";
-import { publish, query } from "./lib/ws.js";
-import { withRelay, withStateDir, connect, wait } from "./relay-harness.js";
+import { check } from "../../lib/assert.js";
+import { now } from "../../lib/nostr.js";
+import { until } from "../../lib/poll.js";
+import { PORTS } from "../../lib/ports.js";
+import { publish, query } from "../../lib/ws.js";
+import { withRelay, withStateDir, connect, wait } from "../../lib/relay.js";
 
 /** Publishes a kind 13194 event and resolves once the relay accepted it. */
 async function publishInfo(ws, sk, createdAt) {

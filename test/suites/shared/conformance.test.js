@@ -18,20 +18,15 @@
 
 import { nip44 } from "nostr-tools";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import {
-  NWCClient,
-  NWCWalletService,
-  NWCWalletServiceKeyPair,
-  Nip47WalletError,
-} from "@getalby/sdk/nwc";
-
-import { RELAY_URL } from "./env.js";
-import { check as assert } from "./lib/assert.js";
-import { now } from "./lib/nostr.js";
-import { until, wait } from "./lib/poll.js";
-import { connect, publish, waitForMessage } from "./lib/ws.js";
+import { NWCClient, NWCWalletService, NWCWalletServiceKeyPair, Nip47WalletError } from "@getalby/sdk/nwc";
+import { RELAY_URL } from "../../lib/env.js";
+import { check as assert } from "../../lib/assert.js";
+import { now } from "../../lib/nostr.js";
+import { until, wait } from "../../lib/poll.js";
+import { connect, publish, waitForMessage } from "../../lib/ws.js";
 
 const CALL_TIMEOUT_MS = 30_000;
+
 const RELAY_URLS = [RELAY_URL];
 
 const hexKey = (sk) => Buffer.from(sk).toString("hex");

@@ -285,7 +285,7 @@ Also expanded tracking to `authors` — when a connection subscribes with an
 
 ### Hibernation Bug 8: restoring a connection resurrects a stale info event
 
-**Found by:** `test/restart-persistence.test.js`  
+**Found by:** `test/restart-persistence.test.js` (now `test/suites/private/persistence.test.js`)  
 **Severity:** High (serves outdated wallet capabilities)
 
 #### Symptom

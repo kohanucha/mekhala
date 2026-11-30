@@ -1,87 +1,104 @@
-import { isLocal } from "./env.js";
+// Runs the integration suite against the relay named on the command line
+// (see lib/env.js). `shared` tests use that relay; `private` tests start
+// their own `wrangler dev` (lib/relay.js) and run only against a local one.
 
-import { testWebSocketMessageDelivery } from "./ws-connect.test.js";
-import { testInfoEventRetrieval, testAppAliasInfoNotReplayed, testRealisticNwcFlow, testRealisticPaymentFlow } from "./info-event.test.js";
-import { testAuth, testAuthHeaders, testAuthModes, testNip11, testCorsAndHeaders } from "./basic.test.js";
-import { testRelay, testNwcFlow, testStrictValidation, testMultiClientIsolation, testEdgeCases, testMultiConnectionRouting, testMaxConnections } from "./nwc-flow.test.js";
-import { testNip01EdgeCases, testFilterMatching, testSinceUntilExclude, testFilterMatchingAdvanced, testMixedValidInvalidFilters, testFilterLimit } from "./nip01-filters.test.js";
-import { testNip09Deletion, testNip09KTagDeletion, testNip09BlanketDeletion, testNip09UnauthorizedDeletion } from "./nip09-deletion.test.js";
-import { testMalformedEventProducesOK, testOversizedInfoEventRejected, testTagsKeptAsSigned, testTimestampValidation, testProtocolErrors, testLimitEnforcement } from "./event-validation.test.js";
-import { testInfoEventCaching, testKind13194OK, testInfoEventNotRolledBack } from "./info-event-publish.test.js";
-import { testCloseNonExistentSub, testReplaceSubscription, testDuplicateEventPublish, testSubscriptionBeyondOneStorageBatch, testRefusedReqShapes } from "./subscription-edge-cases.test.js";
-import { testPerAddressLimits, testIdleConnectionSweep, testConnectionEviction, testMessageBudget, testOrphanedConnectionCleanup, testIdentityHeadersCannotBeForged, testEvictionPicksTheLongestIdle } from "./connection-limits.test.js";
-import { runSdkConformance } from "./conformance.test.js";
-import { testRestartPersistence } from "./restart-persistence.test.js";
-import { testInfoCacheCap, testInfoCacheCapAcrossPages, testInfoCacheExpiry } from "./info-cache.test.js";
+import { isLocal } from "./lib/env.js";
+
+import * as conformance from "./suites/shared/conformance.test.js";
+import * as deletion from "./suites/shared/deletion.test.js";
+import * as filters from "./suites/shared/filters.test.js";
+import * as http from "./suites/shared/http.test.js";
+import * as infoEvents from "./suites/shared/info-events.test.js";
+import * as nwcFlow from "./suites/shared/nwc-flow.test.js";
+import * as subscriptions from "./suites/shared/subscriptions.test.js";
+import * as validation from "./suites/shared/validation.test.js";
+import * as websocket from "./suites/shared/websocket.test.js";
+
+import * as admission from "./suites/private/admission.test.js";
+import * as authModes from "./suites/private/auth-modes.test.js";
+import * as budget from "./suites/private/budget.test.js";
+import * as infoCache from "./suites/private/info-cache.test.js";
+import * as persistence from "./suites/private/persistence.test.js";
+import * as sweeps from "./suites/private/sweeps.test.js";
+
+/** Shared tests, in the order they run. Some leave state others build on. */
+const SHARED = [
+  websocket.testWebSocketMessageDelivery,
+  infoEvents.testInfoEventRetrieval,
+  infoEvents.testAppAliasInfoNotReplayed,
+  http.testAuth,
+  http.testAuthHeaders,
+  http.testNip11,
+  nwcFlow.testRelay,
+  filters.testNip01EdgeCases,
+  subscriptions.testCloseNonExistentSub,
+  nwcFlow.testStrictValidation,
+  nwcFlow.testNwcFlow,
+  nwcFlow.testMultiClientIsolation,
+  infoEvents.testInfoEventCaching,
+  nwcFlow.testRealisticNwcFlow,
+  deletion.testNip09Deletion,
+  deletion.testNip09KTagDeletion,
+  deletion.testNip09BlanketDeletion,
+  deletion.testNip09UnauthorizedDeletion,
+  subscriptions.testReplaceSubscription,
+  validation.testTimestampValidation,
+  nwcFlow.testEdgeCases,
+  subscriptions.testDuplicateEventPublish,
+  subscriptions.testSubscriptionBeyondOneStorageBatch,
+  subscriptions.testRefusedReqShapes,
+  nwcFlow.testRealisticPaymentFlow,
+  conformance.runSdkConformance,
+  nwcFlow.testMultiConnectionRouting,
+  validation.testProtocolErrors,
+  validation.testLimitEnforcement,
+  infoEvents.testKind13194OK,
+  infoEvents.testInfoEventNotRolledBack,
+  validation.testMalformedEventProducesOK,
+  validation.testOversizedInfoEventRejected,
+  validation.testTagsKeptAsSigned,
+  filters.testFilterMatching,
+  filters.testSinceUntilExclude,
+  filters.testFilterMatchingAdvanced,
+  filters.testMixedValidInvalidFilters,
+  filters.testFilterLimit,
+  http.testCorsAndHeaders,
+];
+
+/** Tests that start their own relay: local runs only. */
+const PRIVATE = [
+  admission.testMaxConnections,
+  admission.testPerAddressLimits,
+  sweeps.testIdleConnectionSweep,
+  admission.testConnectionEviction,
+  admission.testEvictionPicksTheLongestIdle,
+  admission.testIdentityHeadersCannotBeForged,
+  budget.testMessageBudget,
+  sweeps.testOrphanedConnectionCleanup,
+  authModes.testAuthModes,
+  persistence.testRestartPersistence,
+  infoCache.testInfoCacheCap,
+  infoCache.testInfoCacheCapAcrossPages,
+  infoCache.testInfoCacheExpiry,
+];
 
 async function runAll() {
-  try {
-    await testWebSocketMessageDelivery();
-    await testInfoEventRetrieval();
-    await testAppAliasInfoNotReplayed();
-    await testAuth();
-    await testAuthHeaders();
-    await testNip11();
-    await testRelay();
-    await testNip01EdgeCases();
-    await testCloseNonExistentSub();
-    await testStrictValidation();
-    await testNwcFlow();
-    await testMultiClientIsolation();
-    await testInfoEventCaching();
-    await testRealisticNwcFlow();
-    await testNip09Deletion();
-    await testNip09KTagDeletion();
-    await testNip09BlanketDeletion();
-    await testNip09UnauthorizedDeletion();
-    await testReplaceSubscription();
-    await testTimestampValidation();
-    await testEdgeCases();
-    await testDuplicateEventPublish();
-    await testSubscriptionBeyondOneStorageBatch();
-    await testRefusedReqShapes();
-    await testRealisticPaymentFlow();
-    await runSdkConformance();
-    await testMultiConnectionRouting();
-    await testProtocolErrors();
-    await testLimitEnforcement();
-    await testKind13194OK();
-    await testInfoEventNotRolledBack();
-    await testMalformedEventProducesOK();
-    await testOversizedInfoEventRejected();
-    await testTagsKeptAsSigned();
-    await testFilterMatching();
-    await testSinceUntilExclude();
-    await testFilterMatchingAdvanced();
-    await testMixedValidInvalidFilters();
-    await testFilterLimit();
-    await testCorsAndHeaders();
-    if (isLocal) {
-      await testMaxConnections();
-      await testPerAddressLimits();
-      await testIdleConnectionSweep();
-      await testConnectionEviction();
-      await testEvictionPicksTheLongestIdle();
-      await testIdentityHeadersCannotBeForged();
-      await testMessageBudget();
-      await testOrphanedConnectionCleanup();
-      await testAuthModes();
-      await testRestartPersistence();
-      await testInfoCacheCap();
-      await testInfoCacheCapAcrossPages();
-      await testInfoCacheExpiry();
-    } else {
-      console.log("Skipping Max Connections test (remote — spawns local wrangler)...");
-      console.log("Skipping connection limit tests (remote — spawn local wrangler)...");
-      console.log("Skipping Restart Persistence test (remote — spawns local wrangler)...");
-      console.log("Skipping Info Cache tests (remote — spawn local wrangler)...");
-    }
-    console.log("\nAll tests passed successfully! 🚀");
-    process.exit(0);
-  } catch (err) {
-    console.error("\n❌ Test failed:", err.message);
-    process.exit(1);
+  const tests = isLocal ? [...SHARED, ...PRIVATE] : SHARED;
+  if (!isLocal) {
+    console.log(`Skipping ${PRIVATE.length} private-relay tests (remote run: they start a local wrangler).`);
   }
+  for (const test of tests) {
+    const started = Date.now();
+    try {
+      await test();
+    } catch (err) {
+      console.error(`\n❌ Test failed: ${test.name}: ${err.message}`);
+      process.exit(1);
+    }
+    console.log(`⏱  ${test.name} ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  }
+  console.log("\nAll tests passed successfully! 🚀");
+  process.exit(0);
 }
 
 runAll();

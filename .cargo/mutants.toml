@@ -30,8 +30,8 @@ exclude_re = [
   # Equivalent: the body is already `Vec::new()`.
   'on_connect -> Vec<EngineResponse> with vec!\[',
   # Need a WebSocket, State, Request or Env, which a native test cannot
-  # build. Covered by the integration suite (test/connection-limits.test.js,
-  # test/basic.test.js).
+  # build. Covered by the integration suite (test/suites/private/admission,
+  # budget and sweeps, and test/suites/shared/http).
   'ConnectionRegistry::(accept_and_register|insert_active|touch|identify|find_ws_by_id|len|send)\b',
   '\b(attachment_of|from_edge|from_headers|stamp|CloudflareConfig::from_env)\b',
 ]

@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { RELAY_URL } from "./env.js";
+import { RELAY_URL } from "../../lib/env.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 export async function testNip09Deletion() {

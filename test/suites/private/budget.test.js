@@ -1,0 +1,69 @@
+import { WebSocket } from "ws";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { check } from "../../lib/assert.js";
+import { now } from "../../lib/nostr.js";
+import { PORTS } from "../../lib/ports.js";
+import { waitForEose, waitForMessage } from "../../lib/ws.js";
+import { withRelay, withStateDir, connect, closedWithin, refused, wait } from "../../lib/relay.js";
+
+/** A subscription filter the relay accepts (it needs `authors` or a tag). */
+const WALLET_FILTER = { kinds: [13194], authors: ["0".repeat(64)] };
+
+export async function testMessageBudget() {
+  console.log("\n--- Testing the per-connection message budget ---");
+
+  // Small enough to spend in a few frames, large enough to be legal traffic.
+  const vars = { CONN_MAX_MESSAGES_PER_MINUTE: 6 };
+
+  await withRelay({ port: PORTS.messageBudget, vars }, async ({ wsURL, log }) => {
+    const client = await connect(wsURL);
+    const notices = [];
+    client.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (message[0] === "NOTICE") notices.push(message[1]);
+    });
+
+    // A `CLOSE` for a subscription that was never opened is the cheapest
+    // message a client can send, and it used to rewrite the whole connection
+    // snapshot. The budget has to count it all the same.
+    for (let i = 0; i < 6; i += 1) {
+      client.send(JSON.stringify(["CLOSE", `missing-${i}`]));
+    }
+    await wait(500);
+
+    // The relay logs every REQ it processes. The socket is closed before a
+    // refused frame could be answered, so the log is what shows whether the
+    // frame over the budget was processed at all.
+    client.send(JSON.stringify(["REQ", "one-too-many", WALLET_FILTER]));
+    check(
+      await closedWithin(client, 5000),
+      "a connection over its message budget should have been closed",
+    );
+    // Log lines arrive late: wait until the last frame inside the budget is
+    // logged, then give the refused one the same time to show up.
+    const deadline = Date.now() + 10_000;
+    while (!log().includes("RECV CLOSE sub=missing-5") && Date.now() < deadline) {
+      await wait(250);
+    }
+    check(log().includes("RECV CLOSE sub=missing-5"), "the frames inside the budget were not logged");
+    await wait(1500);
+    check(!log().includes("sub=one-too-many"), "the frame over the budget was processed");
+    check(
+      notices.some((notice) => notice.includes("rate limited")),
+      `the relay should say why it closed, got ${JSON.stringify(notices)}`,
+    );
+    console.log("✅ The message budget closed a client that kept sending.");
+
+    // The budget is per connection, so a reconnect does not inherit it. The
+    // connection caps are what bound how often a client can start over.
+    const fresh = await connect(wsURL);
+    fresh.send(JSON.stringify(["CLOSE", "fresh"]));
+    await wait(500);
+    check(
+      fresh.readyState === WebSocket.OPEN,
+      "a new connection must start with a fresh message budget",
+    );
+    fresh.close();
+    console.log("✅ A new connection starts with a fresh budget.");
+  });
+}

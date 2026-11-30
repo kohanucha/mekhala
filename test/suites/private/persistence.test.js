@@ -20,16 +20,18 @@
 // `--persist-to` directory so it cannot clobber the main `.wrangler` state.
 
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { check as assert } from "./lib/assert.js";
-import { now } from "./lib/nostr.js";
-import { PORTS } from "./lib/ports.js";
-import { connect, publish, query, waitForMessage } from "./lib/ws.js";
-import { withRelay, withStateDir } from "./relay-harness.js";
+import { check as assert } from "../../lib/assert.js";
+import { now } from "../../lib/nostr.js";
+import { PORTS } from "../../lib/ports.js";
+import { connect, publish, query, waitForMessage } from "../../lib/ws.js";
+import { withRelay, withStateDir } from "../../lib/relay.js";
 
 // A relay with no secret is public; this one keeps a secret like production.
 const SECRET = "restart-test-secret";
+
 // A cold start of a second relay on the same storage can be slow.
 const START_TIMEOUT_MS = 120_000;
+
 const EVENT_TIMEOUT_MS = 10_000;
 
 export async function testRestartPersistence() {

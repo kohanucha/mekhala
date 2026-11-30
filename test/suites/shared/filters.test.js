@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
-import { RELAY_URL } from "./env.js";
-import { until } from "./lib/poll.js";
+import { RELAY_URL } from "../../lib/env.js";
+import { until } from "../../lib/poll.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 /** Filter values must be event ids or keys: 64 lowercase hex characters. */

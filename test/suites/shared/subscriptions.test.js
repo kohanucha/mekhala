@@ -1,7 +1,7 @@
 import { WebSocket } from "ws";
-import { RELAY_URL } from "./env.js";
-import { until } from "./lib/poll.js";
-import { closedReason } from "./lib/ws.js";
+import { RELAY_URL } from "../../lib/env.js";
+import { until } from "../../lib/poll.js";
+import { closedReason } from "../../lib/ws.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 /**
