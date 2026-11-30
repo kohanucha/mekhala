@@ -93,7 +93,8 @@ impl Event {
                     return Err(RelayError::MissingTag("e".into()));
                 }
             }
-            23196 | 23197 => {
+            // A request names its wallet; without `p` it reaches no one.
+            23194 | 23196 | 23197 => {
                 let has_p = self.tags.iter().any(|t| t.is_p());
                 if !has_p {
                     return Err(RelayError::MissingTag("p".into()));
