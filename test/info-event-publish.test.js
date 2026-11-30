@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import { RELAY_URL } from "./env.js";
+import { publish, query } from "./lib/ws.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 export async function testInfoEventCaching() {
@@ -148,39 +149,11 @@ export async function testInfoEventNotRolledBack() {
   const newer = finalizeEvent({ kind: 13194, created_at: now, tags: [], content: "pay_invoice get_balance" }, sk);
   const ws = new WebSocket(RELAY_URL);
 
-  const send = (event) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no OK for ${event.id.slice(0, 8)}`)), 5000);
-    const handler = (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[0] === "OK" && msg[1] === event.id) {
-        clearTimeout(timer);
-        ws.off("message", handler);
-        // Every send here is valid, including the older event sent again:
-        // it is accepted and routed, only not cached.
-        if (msg[2] === true) resolve();
-        else reject(new Error(`info event ${event.id.slice(0, 8)} refused: ${msg[3]}`));
-      }
-    };
-    ws.on("message", handler);
-    ws.send(JSON.stringify(["EVENT", event]));
-  });
-
-  const cached = () => new Promise((resolve, reject) => {
-    const ids = [];
-    const timer = setTimeout(() => reject(new Error("no EOSE")), 5000);
-    const handler = (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[1] !== "rollback") return;
-      if (msg[0] === "EVENT") ids.push(msg[2].id);
-      if (msg[0] === "EOSE") {
-        clearTimeout(timer);
-        ws.off("message", handler);
-        resolve(ids);
-      }
-    };
-    ws.on("message", handler);
-    ws.send(JSON.stringify(["REQ", "rollback", { kinds: [13194], authors: [pk] }]));
-  });
+  // Every send here is valid, including the older event sent again: it is
+  // accepted and routed, only not cached. `publish` throws on `OK false`.
+  const send = (event) => publish(ws, event, 5000);
+  const cached = async () =>
+    (await query(ws, "rollback", { kinds: [13194], authors: [pk] }, 5000)).map((event) => event.id);
 
   await new Promise((resolve, reject) => {
     ws.on("open", resolve);

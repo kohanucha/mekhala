@@ -1,35 +1,20 @@
 import { WebSocket } from "ws";
-import { withRelay, connect, closedWithin, refused, wait } from "./relay-harness.js";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { check } from "./lib/assert.js";
+import { now } from "./lib/nostr.js";
+import { PORTS } from "./lib/ports.js";
+import { waitForEose, waitForMessage } from "./lib/ws.js";
+import { withRelay, withStateDir, connect, closedWithin, refused, wait } from "./relay-harness.js";
 
 /** A subscription filter the relay accepts (it needs `authors` or a tag). */
 const WALLET_FILTER = { kinds: [13194], authors: ["0".repeat(64)] };
-
-function check(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
-/** Resolves when the relay answers `subId` with EOSE. */
-function waitForEose(ws, subId, ms = 5000) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no EOSE for ${subId}`)), ms);
-    const handler = (data) => {
-      const message = JSON.parse(data.toString());
-      if (message[0] === "EOSE" && message[1] === subId) {
-        clearTimeout(timer);
-        ws.off("message", handler);
-        resolve();
-      }
-    };
-    ws.on("message", handler);
-  });
-}
 
 export async function testPerAddressLimits() {
   console.log("\n--- Testing per-address and per-network connection limits ---");
 
   const vars = { CONN_MAX_PER_IP: 2, CONN_MAX_PER_ASN: 3 };
 
-  await withRelay({ port: 8789, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.perAddress, vars }, async ({ wsURL }) => {
     const addressA = { "CF-Connecting-IP": "203.0.113.9" };
     const addressB = { "CF-Connecting-IP": "203.0.113.10" };
     const addressC = { "CF-Connecting-IP": "203.0.113.11" };
@@ -69,7 +54,7 @@ export async function testIdleConnectionSweep() {
 
   const vars = { CONN_IDLE_TIMEOUT_SECONDS: 2, CONN_SWEEP_SECONDS: 1 };
 
-  await withRelay({ port: 8791, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.idleSweep, vars }, async ({ wsURL }) => {
     const idle = await connect(wsURL);
     check(
       await closedWithin(idle, 8000),
@@ -104,7 +89,7 @@ export async function testConnectionEviction() {
 
   const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 2 };
 
-  await withRelay({ port: 8792, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.eviction, vars }, async ({ wsURL }) => {
     const wallet = await connect(wsURL);
     wallet.send(JSON.stringify(["REQ", "evict-wallet", WALLET_FILTER]));
     await waitForEose(wallet, "evict-wallet");
@@ -140,7 +125,7 @@ export async function testMessageBudget() {
   // Small enough to spend in a few frames, large enough to be legal traffic.
   const vars = { CONN_MAX_MESSAGES_PER_MINUTE: 6 };
 
-  await withRelay({ port: 8802, vars }, async ({ wsURL, log }) => {
+  await withRelay({ port: PORTS.messageBudget, vars }, async ({ wsURL, log }) => {
     const client = await connect(wsURL);
     const notices = [];
     client.on("message", (data) => {
@@ -204,17 +189,11 @@ export async function testMessageBudget() {
  */
 export async function testOrphanedConnectionCleanup() {
   console.log("\n--- Testing clean-up of connections lost without a close ---");
-  const { mkdtemp, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const path = await import("node:path");
-  const { finalizeEvent, generateSecretKey, getPublicKey } = await import("nostr-tools/pure");
-
-  const persistTo = await mkdtemp(path.join(tmpdir(), "mekhala-orphans-"));
   const walletSk = generateSecretKey();
   const wallet = getPublicKey(walletSk);
-  const port = 8803;
+  const port = PORTS.orphans;
 
-  try {
+  await withStateDir("orphans", async (persistTo) => {
     await withRelay({ port, persistTo }, async ({ wsURL }) => {
       const app = await connect(wsURL);
       app.send(JSON.stringify(["REQ", "replies", { kinds: [23195], authors: [wallet] }]));
@@ -230,21 +209,12 @@ export async function testOrphanedConnectionCleanup() {
       for (let i = 0; i < 3; i++) {
         const reply = finalizeEvent({
           kind: 23195,
-          created_at: Math.floor(Date.now() / 1000),
+          created_at: now(),
           tags: [["p", getPublicKey(generateSecretKey())], ["e", "a".repeat(64)]],
           content: "reply",
         }, walletSk);
         ws.send(JSON.stringify(["EVENT", reply]));
-        await new Promise((resolve) => {
-          const handler = (data) => {
-            const msg = JSON.parse(data.toString());
-            if (msg[0] === "OK" && msg[1] === reply.id) {
-              ws.off("message", handler);
-              resolve();
-            }
-          };
-          ws.on("message", handler);
-        });
+        await waitForMessage(ws, (msg) => msg[0] === "OK" && msg[1] === reply.id, 5000, "OK for the reply");
       }
       // The Worker's console reaches wrangler's output on its own schedule:
       // wait for the first clean-up line, then a moment for any duplicate.
@@ -275,9 +245,7 @@ export async function testOrphanedConnectionCleanup() {
       console.log("✅ The alarm removed the dead subscriber no event reaches.");
       ws.close();
     });
-  } finally {
-    await rm(persistTo, { recursive: true, force: true });
-  }
+  });
 }
 
 /**
@@ -295,7 +263,7 @@ export async function testIdentityHeadersCannotBeForged() {
   const vars = { CONN_MAX_PER_IP: 1 };
   const forgedTag = { "x-mekhala-client-ip-tag": "forged-tag" };
 
-  await withRelay({ port: 8805, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.forgedIdentity, vars }, async ({ wsURL }) => {
     const first = await connect(wsURL, { ...forgedTag, "CF-Connecting-IP": "203.0.113.20" });
     const second = await connect(wsURL, { ...forgedTag, "CF-Connecting-IP": "203.0.113.21" });
     check(
@@ -317,7 +285,7 @@ export async function testEvictionPicksTheLongestIdle() {
 
   const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 1 };
 
-  await withRelay({ port: 8806, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.evictionOrder, vars }, async ({ wsURL }) => {
     const older = await connect(wsURL);
     await wait(2000);
     const newer = await connect(wsURL);

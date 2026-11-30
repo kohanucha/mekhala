@@ -16,7 +16,6 @@
 //   - NIP-47 error responses (`Nip47WalletError`)
 //   - a near-maximum NIP-44 payload (>64 KiB ciphertext, <96 KiB relay cap)
 
-import { WebSocket } from "ws";
 import { nip44 } from "nostr-tools";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import {
@@ -27,13 +26,15 @@ import {
 } from "@getalby/sdk/nwc";
 
 import { RELAY_URL } from "./env.js";
+import { check as assert } from "./lib/assert.js";
+import { now } from "./lib/nostr.js";
+import { until, wait } from "./lib/poll.js";
+import { connect, publish, waitForMessage } from "./lib/ws.js";
 
 const CALL_TIMEOUT_MS = 30_000;
 const RELAY_URLS = [RELAY_URL];
 
 const hexKey = (sk) => Buffer.from(sk).toString("hex");
-const now = () => Math.floor(Date.now() / 1000);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function withTimeout(promise, ms, label) {
   let timer;
@@ -49,15 +50,6 @@ async function withTimeout(promise, ms, label) {
   }
 }
 
-async function until(predicate, ms, label) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await sleep(50);
-  }
-  throw new Error(`timeout waiting for ${label}`);
-}
-
 // The SDK's `subscribe*` calls return as soon as REQ is sent, not after the
 // relay registered it. Publishing from a *different* connection can therefore
 // race ahead of the subscription. A round trip on the subscriber's own
@@ -69,66 +61,21 @@ async function flushSubscription(client) {
 // Let in-flight response publishes settle before tearing down the pool,
 // otherwise the SDK logs a spurious "connection closed by us" retry.
 async function closeWalletService(walletService) {
-  await sleep(250);
+  await wait(250);
   walletService.close();
-}
-
-function openSocket() {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(RELAY_URL);
-    ws.on("open", () => resolve(ws));
-    ws.on("error", reject);
-  });
-}
-
-function waitForMessage(ws, predicate, ms, label) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      ws.off("message", onMessage);
-      reject(new Error(`timeout waiting for ${label}`));
-    }, ms);
-    function onMessage(data) {
-      let msg;
-      try {
-        msg = JSON.parse(data.toString());
-      } catch {
-        return;
-      }
-      if (predicate(msg)) {
-        clearTimeout(timer);
-        ws.off("message", onMessage);
-        resolve(msg);
-      }
-    }
-    ws.on("message", onMessage);
-  });
-}
-
-async function publishEvent(ws, event) {
-  ws.send(JSON.stringify(["EVENT", event]));
-  const ok = await waitForMessage(
-    ws,
-    (msg) => msg[0] === "OK" && msg[1] === event.id,
-    15_000,
-    `OK for kind ${event.kind}`,
-  );
-  if (ok[2] !== true) {
-    throw new Error(`relay rejected kind ${event.kind}: ${ok[3]}`);
-  }
-  return ok;
 }
 
 // Publishes a kind 13194 info event through a raw socket so tests can choose
 // the exact tags (encryption type, p tag). The wallet service hardcodes
 // `nip04 nip44_v2`, which cannot express "nip04 only".
 async function publishInfoEvent(walletSk, tags, content) {
-  const ws = await openSocket();
+  const ws = await connect(RELAY_URL);
   try {
     const event = finalizeEvent(
       { kind: 13194, created_at: now(), tags, content },
       walletSk,
     );
-    await publishEvent(ws, event);
+    await publish(ws, event, 15_000);
     return event;
   } finally {
     ws.close();
@@ -186,10 +133,6 @@ const getInfoResult = {
   notifications: ["payment_received", "payment_sent"],
   lud16: "conformance@example.com",
 };
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
 
 function assertEqual(actual, expected, label) {
   const a = JSON.stringify(actual);
@@ -423,7 +366,7 @@ export async function testSdkRequestShape() {
   });
   // The raw socket plays the wallet so the test can inspect the request
   // without a competing NWCWalletService answering it first.
-  const walletSocket = await openSocket();
+  const walletSocket = await connect(RELAY_URL);
 
   try {
     const requests = await observe(walletSocket, "shape-requests", {
@@ -458,7 +401,7 @@ export async function testSdkRequestShape() {
       },
       walletSk,
     );
-    await publishEvent(walletSocket, reply);
+    await publish(walletSocket, reply, 15_000);
 
     const balance = await withTimeout(balancePromise, CALL_TIMEOUT_MS, "getBalance reply");
     assertEqual(balance, { balance: 4242 }, "SDK-decrypted balance");
@@ -563,7 +506,7 @@ export async function testSdkNotifications() {
     secret: hexKey(appSk),
     walletPubkey: walletPk,
   });
-  const nip04Observer = await openSocket();
+  const nip04Observer = await connect(RELAY_URL);
 
   try {
     await withTimeout(

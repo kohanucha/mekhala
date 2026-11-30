@@ -9,66 +9,28 @@
 // leftover cache entries from other tests or earlier runs cannot decide what
 // is "oldest".
 
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-import { withRelay, connect, wait } from "./relay-harness.js";
-
-const now = () => Math.floor(Date.now() / 1000);
-
-function check(condition, message) {
-  if (!condition) throw new Error(message);
-}
+import { check } from "./lib/assert.js";
+import { now } from "./lib/nostr.js";
+import { until } from "./lib/poll.js";
+import { PORTS } from "./lib/ports.js";
+import { publish, query } from "./lib/ws.js";
+import { withRelay, withStateDir, connect, wait } from "./relay-harness.js";
 
 /** Publishes a kind 13194 event and resolves once the relay accepted it. */
-function publishInfo(ws, sk, createdAt) {
+async function publishInfo(ws, sk, createdAt) {
   const event = finalizeEvent(
     { kind: 13194, created_at: createdAt, tags: [], content: "" },
     sk,
   );
-  ws.send(JSON.stringify(["EVENT", event]));
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("no OK for info event")), 5000);
-    const handler = (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[0] !== "OK" || msg[1] !== event.id) return;
-      clearTimeout(timer);
-      ws.off("message", handler);
-      if (msg[2]) resolve(event);
-      else reject(new Error(`info event rejected: ${msg[3]}`));
-    };
-    ws.on("message", handler);
-  });
+  await publish(ws, event, 5000);
+  return event;
 }
 
 /** Event ids the relay replays for `authors` before EOSE. */
-function fetchInfo(ws, subId, author) {
-  return new Promise((resolve, reject) => {
-    const ids = [];
-    const timer = setTimeout(() => reject(new Error(`no EOSE for ${subId}`)), 5000);
-    const handler = (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[1] !== subId) return;
-      if (msg[0] === "EVENT") ids.push(msg[2].id);
-      if (msg[0] === "EOSE") {
-        clearTimeout(timer);
-        ws.off("message", handler);
-        resolve(ids);
-      }
-    };
-    ws.on("message", handler);
-    ws.send(JSON.stringify(["REQ", subId, { kinds: [13194], authors: [author] }]));
-  });
-}
-
-async function withStateDir(name, fn) {
-  const dir = await mkdtemp(path.join(tmpdir(), `mekhala-${name}-`));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+async function fetchInfo(ws, subId, author) {
+  const events = await query(ws, subId, { kinds: [13194], authors: [author] }, 5000);
+  return events.map((event) => event.id);
 }
 
 export async function testInfoCacheCap() {
@@ -77,7 +39,7 @@ export async function testInfoCacheCap() {
   await withStateDir("info-cap", async (persistTo) => {
     const vars = { INFO_CACHE_MAX_EVENTS: 2, INFO_CACHE_TTL_SECONDS: 0 };
 
-    await withRelay({ port: 8793, vars, persistTo }, async ({ wsURL }) => {
+    await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
       const base = now();
       const wallets = [];
@@ -128,7 +90,7 @@ export async function testInfoCacheCapAcrossPages() {
   await withStateDir("info-pages", async (persistTo) => {
     const vars = { INFO_CACHE_MAX_EVENTS: 200, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
 
-    await withRelay({ port: 8793, vars, persistTo }, async ({ wsURL }) => {
+    await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
       const base = now() - 300;
       const wallets = [];
@@ -169,7 +131,7 @@ export async function testInfoCacheExpiry() {
       CONN_SWEEP_SECONDS: 1,
     };
 
-    await withRelay({ port: 8794, vars, persistTo }, async ({ wsURL, log }) => {
+    await withRelay({ port: PORTS.infoCacheTtl, vars, persistTo }, async ({ wsURL, log }) => {
       const sk = generateSecretKey();
       const pk = getPublicKey(sk);
       const publisher = await connect(wsURL);
@@ -192,10 +154,8 @@ export async function testInfoCacheExpiry() {
 
       // The alarm sweep must also have dropped it on its own, without waiting
       // for a reader: that is the only thing keeping an unread cache bounded.
-      check(
-        log().includes("info cache trimmed"),
-        "the alarm sweep should have trimmed the expired entry",
-      );
+      // Log lines reach wrangler's output late: wait for it with a deadline.
+      await until(() => log().includes("info cache trimmed"), 10_000, "the alarm sweep to trim the expired entry");
       console.log("✅ Alarm sweep trimmed the expired entry.");
 
       reader.close();

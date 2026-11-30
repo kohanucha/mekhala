@@ -1,5 +1,11 @@
 import { spawn, execSync } from "child_process";
-import { WebSocket } from "ws";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { wait } from "./lib/poll.js";
+
+export { connect, refused, closedWithin } from "./lib/ws.js";
+export { wait } from "./lib/poll.js";
 
 const projectRoot = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
@@ -15,12 +21,21 @@ export const QUIET_LIMITS = {
   CONN_EVICT_MIN_IDLE_SECONDS: 3600,
 };
 
-export function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** How long a relay may take to answer its first request. */
+/** How long a relay may take to answer its first request, by default. */
 const START_TIMEOUT_MS = 60_000;
+
+/**
+ * Runs `fn` with a fresh state directory and removes it afterwards. For
+ * scenarios that restart a relay on the same storage.
+ */
+export async function withStateDir(name, fn) {
+  const dir = await mkdtemp(path.join(tmpdir(), `mekhala-${name}-`));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 /** How long a shut-down relay may keep its port before it is killed. */
 const STOP_TIMEOUT_MS = 5_000;
@@ -78,16 +93,22 @@ async function freePort(port, timeoutMs = STOP_TIMEOUT_MS) {
  * Starts a private `wrangler dev` on `port` with the given vars, runs `fn`
  * against it, and always stops it again.
  *
- * `persistTo` points the relay at its own state directory; without it wrangler
- * reuses the project's `.wrangler/state`, which other tests and earlier runs
- * also write to. `fn` receives `log`, which returns everything the server has
+ * `persistTo` points the relay at a given state directory, for scenarios that
+ * restart on the same storage; without it the relay gets a fresh temporary
+ * one, so nothing from another test or an earlier run can leak in. `fn`
+ * receives `log`, which returns everything the server has
  * printed so far — the only way to observe work the relay does without a
  * client-visible response.
  */
 export async function withRelay(
-  { port, vars = {}, secret = "limited-test-secret", persistTo },
+  { port, vars = {}, secret = "limited-test-secret", persistTo, startTimeoutMs = START_TIMEOUT_MS },
   fn,
 ) {
+  if (!persistTo) {
+    return withStateDir(`relay-${port}`, (dir) =>
+      withRelay({ port, vars, secret, persistTo: dir, startTimeoutMs }, fn),
+    );
+  }
   // `secret: null` starts a relay with no secret, reached at the root path.
   const path = secret ?? "";
   const httpURL = `http://127.0.0.1:${port}/${path}`;
@@ -108,9 +129,7 @@ export async function withRelay(
   if (secret !== null) {
     args.push("--var", `AUTH_RELAY_SECRET:${secret}`);
   }
-  if (persistTo) {
-    args.push("--persist-to", persistTo);
-  }
+  args.push("--persist-to", persistTo);
 
   console.log(`Starting relay on port ${port} (${JSON.stringify(vars)})...`);
   const server = spawn("npx", args, {
@@ -155,7 +174,7 @@ export async function withRelay(
   };
 
   try {
-    const deadline = Date.now() + START_TIMEOUT_MS;
+    const deadline = Date.now() + startTimeoutMs;
     let ready = false;
     while (Date.now() < deadline) {
       if (server.exitCode !== null) {
@@ -185,58 +204,4 @@ export async function withRelay(
   } finally {
     await stop();
   }
-}
-
-/** Opens a WebSocket and resolves with it once the handshake completes. */
-export function connect(url, headers = {}) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers });
-    const timer = setTimeout(() => reject(new Error(`connect timed out: ${url}`)), 5000);
-    ws.on("open", () => {
-      clearTimeout(timer);
-      resolve(ws);
-    });
-    ws.on("error", (err) => {
-      clearTimeout(timer);
-      reject(new Error(`connect failed: ${err.message}`));
-    });
-  });
-}
-
-/** Resolves true when the relay refuses the upgrade, false if it opens. */
-export function refused(url, headers = {}, ms = 4000) {
-  return new Promise((resolve) => {
-    const ws = new WebSocket(url, { headers });
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-    const timer = setTimeout(() => finish(ws.readyState !== WebSocket.OPEN), ms);
-    ws.on("open", () => {
-      finish(false);
-      ws.close();
-    });
-    ws.on("error", () => finish(true));
-    ws.on("close", () => finish(ws.readyState !== WebSocket.OPEN));
-  });
-}
-
-/**
- * Resolves true once `ws` is closing or closed, false if it is still open
- * after `ms`. Polling the state rather than waiting for the `close` event
- * keeps the check independent of how the local proxy finishes the closing
- * handshake.
- */
-export async function closedWithin(ws, ms) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
-      return true;
-    }
-    await wait(100);
-  }
-  return false;
 }

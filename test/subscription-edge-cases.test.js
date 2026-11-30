@@ -1,5 +1,7 @@
 import { WebSocket } from "ws";
 import { RELAY_URL } from "./env.js";
+import { until } from "./lib/poll.js";
+import { closedReason } from "./lib/ws.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 /**
@@ -27,11 +29,7 @@ export async function testCloseNonExistentSub() {
 
     const author = getPublicKey(generateSecretKey());
     ws.send(JSON.stringify(["REQ", "after-close", { kinds: [23194], authors: [author] }]));
-    const deadline = Date.now() + 5000;
-    while (!answers.some((m) => m[0] === "EOSE" && m[1] === "after-close")) {
-      if (Date.now() > deadline) throw new Error("no EOSE after the ignored CLOSE");
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    await until(() => answers.some((m) => m[0] === "EOSE" && m[1] === "after-close"), 5000, "EOSE after the ignored CLOSE");
     console.log("✅ CLOSE on an unknown subscription is ignored and the socket keeps working.");
   } finally {
     ws.close();
@@ -220,22 +218,6 @@ export async function testSubscriptionBeyondOneStorageBatch() {
         finish();
       }
     });
-  });
-}
-
-/** Resolves with the reason of the `CLOSED` the relay sends for `subId`. */
-function closedReason(ws, subId, ms = 5000) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no answer for ${subId}`)), ms);
-    const handler = (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[1] !== subId) return;
-      clearTimeout(timer);
-      ws.off("message", handler);
-      if (msg[0] === "CLOSED") resolve(msg[2]);
-      else reject(new Error(`${subId}: expected CLOSED, got ${msg[0]}`));
-    };
-    ws.on("message", handler);
   });
 }
 
