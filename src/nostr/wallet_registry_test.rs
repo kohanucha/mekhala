@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::storage_doubles::{CountingStorage, ListFailure, PartialFailure};
 use crate::common::test_helpers::{
     seed_subscription, set_test_time, simulate_hibernation, test_limits, test_now, MockStorage,
 };
@@ -2460,83 +2461,6 @@ fn test_prune_info_cache_is_a_noop_when_both_bounds_are_off() {
 
 // ── Info-cache bound: enforcement without a listing per publish ──
 
-/// `MockStorage` plus counters for the calls a test cares about: how often the
-/// info cache was enumerated (and in how many pages), and how many storage operations the registry
-/// issued at all. Every publish is attacker-controlled, so an enumeration per
-/// publish would be an amplification vector; the in-memory hint exists to
-/// avoid it. The operation counter is what proves a message that changes
-/// nothing issues no storage call.
-struct CountingStorage {
-    inner: MockStorage,
-    list_calls: std::rc::Rc<std::cell::Cell<usize>>,
-    list_pages: std::rc::Rc<std::cell::Cell<usize>>,
-    ops: std::rc::Rc<std::cell::Cell<usize>>,
-    put_sizes: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
-}
-
-impl CountingStorage {
-    fn new() -> Self {
-        Self {
-            inner: MockStorage::new(),
-            list_calls: std::rc::Rc::new(std::cell::Cell::new(0)),
-            list_pages: std::rc::Rc::new(std::cell::Cell::new(0)),
-            put_sizes: std::rc::Rc::default(),
-            ops: std::rc::Rc::new(std::cell::Cell::new(0)),
-        }
-    }
-
-    fn info_list_calls(&self) -> usize {
-        self.list_calls.get()
-    }
-
-    fn info_list_pages(&self) -> usize {
-        self.list_pages.get()
-    }
-
-    fn reset_ops(&self) {
-        self.ops.set(0);
-    }
-
-    fn count_op(&self) {
-        self.ops.set(self.ops.get() + 1);
-    }
-}
-
-#[async_trait::async_trait(?Send)]
-impl Storage for CountingStorage {
-    async fn get(&self, key: &str) -> Option<Value> {
-        self.count_op();
-        self.inner.get(key).await
-    }
-    async fn put_batch(
-        &self,
-        entries: std::collections::HashMap<String, Value>,
-    ) -> Result<(), StorageError> {
-        self.count_op();
-        self.put_sizes.borrow_mut().push(entries.len());
-        self.inner.put_batch(entries).await
-    }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.count_op();
-        self.inner.delete_batch(keys).await;
-    }
-    async fn list_page(
-        &self,
-        prefix: &str,
-        start_after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, Value)>, crate::nostr::StorageError> {
-        self.count_op();
-        if prefix == "info:" {
-            if start_after.is_none() {
-                self.list_calls.set(self.list_calls.get() + 1);
-            }
-            self.list_pages.set(self.list_pages.get() + 1);
-        }
-        self.inner.list_page(prefix, start_after, limit).await
-    }
-}
-
 #[test]
 fn test_info_cache_publish_below_the_cap_enumerates_once() {
     futures::executor::block_on(async {
@@ -3179,40 +3103,6 @@ fn test_subscription_state_over_the_size_cap_is_refused_before_saving() {
     });
 }
 
-/// `MockStorage` whose puts fail by content once armed: either the put that
-/// carries `conn:` or every put that does not. A save split over several puts
-/// can then commit only in part, as a real store might.
-struct PartialFailure {
-    inner: MockStorage,
-    /// `Some(true)`: fail the put holding `conn:`; `Some(false)`: fail the others.
-    fail_conn_put: std::rc::Rc<std::cell::Cell<Option<bool>>>,
-}
-
-#[async_trait::async_trait(?Send)]
-impl Storage for PartialFailure {
-    async fn get(&self, key: &str) -> Option<Value> {
-        self.inner.get(key).await
-    }
-    async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
-        let holds_conn = entries.keys().any(|k| k.starts_with("conn:"));
-        if self.fail_conn_put.get() == Some(holds_conn) {
-            return Err(StorageError::from("partial failure"));
-        }
-        self.inner.put_batch(entries).await
-    }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
-    }
-    async fn list_page(
-        &self,
-        prefix: &str,
-        start_after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, Value)>, crate::nostr::StorageError> {
-        self.inner.list_page(prefix, start_after, limit).await
-    }
-}
-
 /// After a save that committed only in part, storage holds what it held
 /// before the `REQ`: the client was told the subscription is closed.
 #[test]
@@ -3285,56 +3175,6 @@ fn test_subscription_state_size_cap_boundary() {
         assert!(registry.subscribe(1, over, filters.clone()).await.is_err());
         assert!(registry.subscribe(1, exact, filters).await.is_ok());
     });
-}
-
-/// `MockStorage` whose listings fail once armed, from the `n`th call on
-/// (counting from 1 after arming).
-struct ListFailure {
-    inner: MockStorage,
-    fail_from_call: std::rc::Rc<std::cell::Cell<Option<usize>>>,
-    calls: std::cell::Cell<usize>,
-}
-
-impl ListFailure {
-    fn new() -> (Self, std::rc::Rc<std::cell::Cell<Option<usize>>>) {
-        let fail = std::rc::Rc::new(std::cell::Cell::new(None));
-        let storage = Self {
-            inner: MockStorage::new(),
-            fail_from_call: std::rc::Rc::clone(&fail),
-            calls: std::cell::Cell::new(0),
-        };
-        (storage, fail)
-    }
-}
-
-#[async_trait::async_trait(?Send)]
-impl Storage for ListFailure {
-    async fn get(&self, key: &str) -> Option<Value> {
-        self.inner.get(key).await
-    }
-    async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
-        self.inner.put_batch(entries).await
-    }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
-    }
-    async fn list_page(
-        &self,
-        prefix: &str,
-        start_after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, Value)>, StorageError> {
-        match self.fail_from_call.get() {
-            Some(n) => {
-                self.calls.set(self.calls.get() + 1);
-                if self.calls.get() >= n {
-                    return Err(StorageError::from("list failed"));
-                }
-            }
-            None => self.calls.set(0),
-        }
-        self.inner.list_page(prefix, start_after, limit).await
-    }
 }
 
 fn info_keys(data: &std::sync::Arc<std::sync::Mutex<HashMap<String, Value>>>) -> usize {

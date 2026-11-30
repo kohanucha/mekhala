@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::signing::{key, signed_event_at};
 use k256::schnorr::{signature::hazmat::PrehashSigner, SigningKey};
 
 #[test]
@@ -62,11 +63,12 @@ fn test_target_pubkeys_deduplication() {
 
 #[test]
 fn test_kind_5_passes_kind_check() {
-    let event = signed(
+    let event = signed_event_at(
         &key(1),
         5,
         vec![Tag::E("ab".repeat(32), vec![])],
         "deleting",
+        NOW,
     );
     assert_eq!(event.verify(NOW, &Limits::default()), Ok(()));
 }
@@ -190,7 +192,13 @@ fn test_verify_kind_23195_missing_e_tag() {
 
 #[test]
 fn test_verify_kind_23196_with_p_tag_passes_kind_check() {
-    let event = signed(&key(1), 23196, vec![Tag::P("cd".repeat(32), vec![])], "");
+    let event = signed_event_at(
+        &key(1),
+        23196,
+        vec![Tag::P("cd".repeat(32), vec![])],
+        "",
+        NOW,
+    );
     assert_eq!(event.verify(NOW, &Limits::default()), Ok(()));
 }
 
@@ -571,31 +579,11 @@ fn test_verify_uses_tags_exactly_as_signed() {
 
 const NOW: u64 = 1_700_000_000;
 
-fn key(seed: u8) -> SigningKey {
-    SigningKey::from_slice(&[seed; 32]).unwrap()
-}
-
-/// An event signed by `sk`, with the id and signature a client would send.
-fn signed(sk: &SigningKey, kind: u64, tags: Vec<Tag>, content: &str) -> Event {
-    let pubkey = hex::encode(sk.verifying_key().to_bytes());
-    let (id, id_bytes) = Event::compute_id(&pubkey, NOW, kind, &tags, content).unwrap();
-    let sig = hex::encode(sk.sign_prehash(&id_bytes).unwrap().to_bytes());
-    Event {
-        id,
-        pubkey,
-        created_at: NOW,
-        kind,
-        tags,
-        content: content.into(),
-        sig,
-    }
-}
-
 /// The id matches the content and the author, but another key signed it:
 /// only the signature check can refuse this event.
 #[test]
 fn test_signature_by_another_key_is_refused() {
-    let mut event = signed(&key(1), 13194, vec![], "pay_invoice");
+    let mut event = signed_event_at(&key(1), 13194, vec![], "pay_invoice", NOW);
     let (_, id_bytes) = Event::compute_id(
         &event.pubkey,
         event.created_at,
@@ -614,7 +602,13 @@ fn test_signature_by_another_key_is_refused() {
 
 #[test]
 fn test_one_flipped_signature_byte_is_refused() {
-    let mut event = signed(&key(1), 23194, vec![Tag::P("cd".repeat(32), vec![])], "x");
+    let mut event = signed_event_at(
+        &key(1),
+        23194,
+        vec![Tag::P("cd".repeat(32), vec![])],
+        "x",
+        NOW,
+    );
     let mut sig = hex::decode(&event.sig).unwrap();
     sig[63] ^= 0x01;
     event.sig = hex::encode(sig);
@@ -629,7 +623,7 @@ fn test_one_flipped_signature_byte_is_refused() {
 /// longer matches, and that is the error reported.
 #[test]
 fn test_content_changed_after_signing_is_an_id_mismatch() {
-    let mut event = signed(&key(1), 13194, vec![], "pay_invoice");
+    let mut event = signed_event_at(&key(1), 13194, vec![], "pay_invoice", NOW);
     event.content = "pay_invoice make_invoice".into();
 
     assert_eq!(
@@ -641,7 +635,7 @@ fn test_content_changed_after_signing_is_an_id_mismatch() {
 /// A NIP-47 request must name its wallet: without `p` no wallet receives it.
 #[test]
 fn test_request_without_p_tag_is_refused() {
-    let event = signed(&key(1), 23194, vec![], "pay_invoice");
+    let event = signed_event_at(&key(1), 23194, vec![], "pay_invoice", NOW);
     assert_eq!(
         event.verify(NOW, &Limits::default()),
         Err(RelayError::MissingTag("p".into()))

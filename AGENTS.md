@@ -295,7 +295,13 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 
 ### Shared test utilities
 - `MockStorage`, `simulate_hibernation`, and similar cross-module test helpers live in `src/common/test_helpers.rs`.
-- Import with `use crate::common::test_helpers::*;`.
+  Import with `use crate::common::test_helpers::*;`.
+- `src/common/signing.rs`: `wallet_sk`, `key(seed)`, `signed_event` and
+  `signed_event_at` build events that pass `Event::verify`.
+- `src/common/storage_doubles.rs`: storage wrappers around `MockStorage` that
+  count calls (`CountingStorage`), record `info:` reads (`InfoReads`), or fail
+  part of a save (`PartialFailure`) or a listing (`ListFailure`). Add a new
+  double here rather than inside one test file.
 
 ### Async tests
 - Use `futures::executor::block_on(async { ... })` inside `#[test]` functions.
