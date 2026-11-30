@@ -109,7 +109,7 @@ impl Storage for MockStorage {
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, Value)> {
+    ) -> Result<Vec<(String, Value)>, crate::nostr::StorageError> {
         let data = self.data.lock().unwrap();
         let mut entries: Vec<(String, Value)> = data
             .iter()
@@ -120,7 +120,7 @@ impl Storage for MockStorage {
         // Key order, as Durable Object storage lists.
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries.truncate(limit);
-        entries
+        Ok(entries)
     }
 }
 

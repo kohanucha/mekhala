@@ -153,7 +153,10 @@ The number of events is bounded by two independent settings:
   cap triggers the enumeration. The hint is reseeded by every enumeration and
   moved by every write and delete. A hint that drifts high only forces a
   redundant listing; one that drifts low would weaken the cap — which is why
-  the alarm reseeds it instead of trusting it forever.
+  the alarm reseeds it instead of trusting it forever. A listing that fails on
+  any page changes nothing: no eviction (part of the cache is not the cache)
+  and the hint stays as it was. `Storage::list_page` returns `Err` for that,
+  never an empty page.
 - `INFO_CACHE_TTL_SECONDS` expires events, measured from the event's own
   `created_at`. Enforced on read (`get_info` treats an expired event as absent
   and deletes it) and on the Durable Object alarm, so a cache nobody reads
@@ -187,6 +190,18 @@ Trade-off: TTL is measured against `created_at`, which the publisher controls.
 A wallet that republishes keeps its entry; one that never republishes
 disappears after 30 days and its discovery `REQ` simply returns nothing, which
 is the same answer the relay gave before the event was ever published.
+
+Trade-off: eviction drops the oldest `created_at`, and anyone may publish.
+Fresh keys can publish `INFO_CACHE_MAX_EVENTS` info events dated up to 15
+minutes ahead and push every real wallet out of the cache. Only discovery is
+affected: an app that subscribes afterwards finds no info event until the
+wallet publishes again, while NWC requests and responses never go through the
+cache. Bounding who may publish would need per-address counters in storage;
+the message budget and the connection caps are what limit it today.
+
+`cache_info` writes the new event before it touches anything else: when the
+write fails, memory, the hint and the previous event's `infoid:` mapping stay
+as they were.
 
 ### Scope: author-only discovery
 

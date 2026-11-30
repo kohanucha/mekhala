@@ -2525,7 +2525,7 @@ impl Storage for CountingStorage {
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, Value)> {
+    ) -> Result<Vec<(String, Value)>, crate::nostr::StorageError> {
         self.count_op();
         if prefix == "info:" {
             if start_after.is_none() {
@@ -3208,7 +3208,7 @@ impl Storage for PartialFailure {
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, Value)> {
+    ) -> Result<Vec<(String, Value)>, crate::nostr::StorageError> {
         self.inner.list_page(prefix, start_after, limit).await
     }
 }
@@ -3281,5 +3281,191 @@ fn test_subscription_state_size_cap_boundary() {
         let over = format!("{exact}y");
         assert!(registry.subscribe(1, over, filters.clone()).await.is_err());
         assert!(registry.subscribe(1, exact, filters).await.is_ok());
+    });
+}
+
+/// `MockStorage` whose listings fail once armed, from the `n`th call on
+/// (counting from 1 after arming).
+struct ListFailure {
+    inner: MockStorage,
+    fail_from_call: std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    calls: std::cell::Cell<usize>,
+}
+
+impl ListFailure {
+    fn new() -> (Self, std::rc::Rc<std::cell::Cell<Option<usize>>>) {
+        let fail = std::rc::Rc::new(std::cell::Cell::new(None));
+        let storage = Self {
+            inner: MockStorage::new(),
+            fail_from_call: std::rc::Rc::clone(&fail),
+            calls: std::cell::Cell::new(0),
+        };
+        (storage, fail)
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl Storage for ListFailure {
+    async fn get(&self, key: &str) -> Option<Value> {
+        self.inner.get(key).await
+    }
+    async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
+        self.inner.put_batch(entries).await
+    }
+    async fn delete_batch(&self, keys: Vec<String>) {
+        self.inner.delete_batch(keys).await;
+    }
+    async fn list_page(
+        &self,
+        prefix: &str,
+        start_after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Value)>, StorageError> {
+        match self.fail_from_call.get() {
+            Some(n) => {
+                self.calls.set(self.calls.get() + 1);
+                if self.calls.get() >= n {
+                    return Err(StorageError::from("list failed"));
+                }
+            }
+            None => self.calls.set(0),
+        }
+        self.inner.list_page(prefix, start_after, limit).await
+    }
+}
+
+fn info_keys(data: &std::sync::Arc<std::sync::Mutex<HashMap<String, Value>>>) -> usize {
+    data.lock()
+        .unwrap()
+        .keys()
+        .filter(|k| k.starts_with("info:"))
+        .count()
+}
+
+/// A failed listing must not read as an empty cache: that would set the count
+/// hint to 0 and let the next publishes pass the cap without a check.
+#[test]
+fn test_failed_listing_does_not_weaken_the_info_cap() {
+    futures::executor::block_on(async {
+        let (storage, fail) = ListFailure::new();
+        let data = storage.inner.data.clone();
+        let mut registry = WalletRegistry::new(storage, capped(10), test_now);
+        for i in 0..10 {
+            registry
+                .cache_info(info_at(&format!("a{i}"), &format!("wa{i}"), 1_000 + i))
+                .await;
+        }
+        registry.info_count = None; // as after a wake
+
+        fail.set(Some(1));
+        registry.cache_info(info_at("b", "wb", 2_000)).await;
+        fail.set(None);
+        for i in 0..9 {
+            registry
+                .cache_info(info_at(&format!("c{i}"), &format!("wc{i}"), 3_000 + i))
+                .await;
+        }
+
+        let cached = info_keys(&data);
+        assert!(cached <= 10, "the cap must still hold, {cached} cached");
+    });
+}
+
+/// A listing that fails on a later page saw only part of the cache, and the
+/// oldest events of a part are not the oldest of the cache.
+#[test]
+fn test_listing_failed_midway_evicts_nothing() {
+    futures::executor::block_on(async {
+        let (storage, fail) = ListFailure::new();
+        let data = storage.inner.data.clone();
+        {
+            let mut data = data.lock().unwrap();
+            for i in 0..200u64 {
+                let event = info_at(&format!("id{i}"), &format!("w{i:03}"), 1_000 + i);
+                data.insert(
+                    format!("info:{}", event.pubkey),
+                    serde_json::to_value(&event).unwrap(),
+                );
+            }
+        }
+        let mut registry = WalletRegistry::new(storage, capped(100), test_now);
+
+        fail.set(Some(2));
+        assert_eq!(registry.prune_info_cache().await, 0);
+        assert_eq!(info_keys(&data), 200);
+        assert_eq!(registry.info_count, None);
+    });
+}
+
+#[test]
+fn test_failed_orphan_listing_is_not_recorded_as_a_pass() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let (storage, fail) = ListFailure::new();
+        let data = storage.inner.data.clone();
+        data.lock()
+            .unwrap()
+            .insert("conn:5".into(), serde_json::json!({"subscriptions": {}}));
+        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
+        let none_live = HashSet::new();
+
+        fail.set(Some(1));
+        assert_eq!(
+            registry.prune_orphaned_connections(&none_live, 3600).await,
+            0
+        );
+        assert!(!data.lock().unwrap().contains_key(ORPHAN_SWEEP_KEY));
+
+        fail.set(None);
+        assert_eq!(
+            registry.prune_orphaned_connections(&none_live, 3600).await,
+            1
+        );
+    });
+}
+
+/// When the new info event cannot be written, the previous one stays whole:
+/// in memory, in `info:`, and in its `infoid:` mapping.
+#[test]
+fn test_failed_info_write_keeps_the_previous_event() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), capped(10), test_now);
+        registry.cache_info(info_at("old", "w", 1_000)).await;
+
+        registry.storage.fail_put_batch = true;
+        registry.cache_info(info_at("new", "w", 2_000)).await;
+        registry.storage.fail_put_batch = false;
+
+        assert_eq!(registry.get_info("w").await.unwrap().id, "old");
+        let data = registry.storage.data.lock().unwrap();
+        assert_eq!(data.get("infoid:old"), Some(&serde_json::json!("w")));
+        assert!(!data.contains_key("infoid:new"));
+    });
+}
+
+/// A failed listing of the retired families removes nothing; the next pass
+/// still removes them.
+#[test]
+fn test_failed_retired_key_listing_removes_nothing() {
+    futures::executor::block_on(async {
+        let (storage, fail) = ListFailure::new();
+        let data = storage.inner.data.clone();
+        {
+            let mut data = data.lock().unwrap();
+            for prefix in RETIRED_KEY_PREFIXES {
+                data.insert(format!("{prefix}x"), serde_json::json!(1));
+            }
+        }
+        let registry = WalletRegistry::new(storage, test_limits(), test_now);
+
+        fail.set(Some(1));
+        assert_eq!(registry.prune_retired_keys().await, 0);
+        assert_eq!(data.lock().unwrap().len(), RETIRED_KEY_PREFIXES.len());
+
+        fail.set(None);
+        assert_eq!(
+            registry.prune_retired_keys().await,
+            RETIRED_KEY_PREFIXES.len()
+        );
     });
 }

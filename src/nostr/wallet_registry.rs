@@ -58,12 +58,14 @@ pub trait Storage {
     /// enumeration (the number of cached wallets is not tracked anywhere that
     /// survives hibernation), and to sweep retired key families. Callers page
     /// through so that memory does not grow with the number of entries.
+    ///
+    /// `Err` when the listing failed: callers must not read that as "no keys".
     async fn list_page(
         &self,
         prefix: &str,
         start_after: Option<&str>,
         limit: usize,
-    ) -> Vec<(String, Value)>;
+    ) -> Result<Vec<(String, Value)>, StorageError>;
 }
 
 /// What trimming needs from a cached info event, without its content.
@@ -755,14 +757,12 @@ impl<S: Storage> WalletRegistry<S> {
             }
         };
 
-        if let Some(previous) = &previous {
-            if !replaces(&event, previous) {
-                log_debug!("info ignored: not newer than the cached event");
-                return;
-            }
-            self.storage
-                .delete_batch(vec![format!("infoid:{}", previous.id)])
-                .await;
+        if previous
+            .as_ref()
+            .is_some_and(|previous| !replaces(&event, previous))
+        {
+            log_debug!("info ignored: not newer than the cached event");
+            return;
         }
 
         let mut entries = HashMap::new();
@@ -774,8 +774,20 @@ impl<S: Storage> WalletRegistry<S> {
             format!("infoid:{}", event.id),
             serde_json::json!(event.pubkey.clone()),
         );
-        if !entries.is_empty() {
-            let _ = self.storage.put_batch(entries).await;
+        // Memory and the old `infoid:` change only once storage holds the new
+        // event, so a failed write leaves the previous event whole.
+        if let Err(e) = self.storage.put_batch(entries).await {
+            log_error!(
+                "info cache write failed: pk={}: {}",
+                short(&event.pubkey, 8),
+                e
+            );
+            return;
+        }
+        if let Some(previous) = &previous {
+            self.storage
+                .delete_batch(vec![format!("infoid:{}", previous.id)])
+                .await;
         }
 
         // A republish replaces this author's entry; only a first publish adds
@@ -852,7 +864,15 @@ impl<S: Storage> WalletRegistry<S> {
             return 0;
         }
 
-        let cached = self.collect_cached_info().await;
+        let cached = match self.collect_cached_info().await {
+            Ok(cached) => cached,
+            Err(e) => {
+                // A partial listing is not the cache: nothing is evicted from
+                // it, and the count hint stays as it was.
+                log_error!("info cache listing failed: {}", e);
+                return 0;
+            }
+        };
         if !cached.malformed.is_empty() {
             log_warn!(
                 "info cache: dropping {} unreadable entries",
@@ -906,16 +926,16 @@ impl<S: Storage> WalletRegistry<S> {
     /// Reads the cache one page at a time and sorts it into readable events,
     /// events over [`MAX_INFO_EVENT_BYTES`] (stored before that limit existed)
     /// and keys whose value no longer parses.
-    async fn collect_cached_info(&self) -> CachedInfo {
+    async fn collect_cached_info(&self) -> Result<CachedInfo, StorageError> {
         let mut cached = CachedInfo::default();
         let mut start_after: Option<String> = None;
         loop {
             let page = self
                 .storage
                 .list_page("info:", start_after.as_deref(), INFO_LIST_PAGE_SIZE)
-                .await;
+                .await?;
             let Some((last_key, _)) = page.last() else {
-                return cached;
+                return Ok(cached);
             };
             let next = last_key.clone();
             let full = page.len() == INFO_LIST_PAGE_SIZE;
@@ -929,7 +949,7 @@ impl<S: Storage> WalletRegistry<S> {
                 }
             }
             if !full {
-                return cached;
+                return Ok(cached);
             }
             start_after = Some(next);
         }
@@ -983,7 +1003,14 @@ impl<S: Storage> WalletRegistry<S> {
             return 0;
         }
 
-        let orphans = self.find_orphaned_connections(live).await;
+        let orphans = match self.find_orphaned_connections(live).await {
+            Ok(orphans) => orphans,
+            Err(e) => {
+                // Not recorded as a pass, so the next alarm tries again.
+                log_error!("orphan sweep listing failed: {}", e);
+                return 0;
+            }
+        };
         for &id in &orphans {
             // Loaded first so `on_terminate` knows which routing keys to clean.
             self.load(id).await;
@@ -998,16 +1025,19 @@ impl<S: Storage> WalletRegistry<S> {
 
     /// Ids with a stored `conn:` state but no socket in `live`, up to
     /// [`ORPHAN_SWEEP_LIMIT`].
-    async fn find_orphaned_connections(&self, live: &HashSet<u32>) -> Vec<u32> {
+    async fn find_orphaned_connections(
+        &self,
+        live: &HashSet<u32>,
+    ) -> Result<Vec<u32>, StorageError> {
         let mut orphans = Vec::new();
         let mut start_after: Option<String> = None;
         loop {
             let page = self
                 .storage
                 .list_page("conn:", start_after.as_deref(), INFO_LIST_PAGE_SIZE)
-                .await;
+                .await?;
             let Some((last_key, _)) = page.last() else {
-                return orphans;
+                return Ok(orphans);
             };
             let next = last_key.clone();
             let full = page.len() == INFO_LIST_PAGE_SIZE;
@@ -1018,12 +1048,12 @@ impl<S: Storage> WalletRegistry<S> {
                 if let Some(id) = id.filter(|id| !live.contains(id)) {
                     orphans.push(id);
                     if orphans.len() == ORPHAN_SWEEP_LIMIT {
-                        return orphans;
+                        return Ok(orphans);
                     }
                 }
             }
             if !full {
-                return orphans;
+                return Ok(orphans);
             }
             start_after = Some(next);
         }
@@ -1044,13 +1074,12 @@ impl<S: Storage> WalletRegistry<S> {
             if room == 0 {
                 break;
             }
-            keys.extend(
-                self.storage
-                    .list_page(prefix, None, room)
-                    .await
-                    .into_iter()
-                    .map(|(key, _)| key),
-            );
+            match self.storage.list_page(prefix, None, room).await {
+                Ok(page) => keys.extend(page.into_iter().map(|(key, _)| key)),
+                Err(e) => {
+                    log_warn!("retired key listing failed: {}: {}", prefix, e);
+                }
+            }
         }
         if keys.is_empty() {
             return 0;
