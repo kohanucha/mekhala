@@ -851,29 +851,9 @@ fn test_kind_5_deletion_no_tags() {
     });
 }
 
+use crate::common::signing::{signed_event, wallet_sk};
+use crate::common::storage_doubles::InfoReads;
 use k256::schnorr::{signature::hazmat::PrehashSigner, SigningKey};
-
-fn wallet_sk() -> SigningKey {
-    let bytes = hex::decode(crate::common::test_helpers::TEST_WALLET_SK).unwrap();
-    let arr: [u8; 32] = bytes.try_into().unwrap();
-    SigningKey::from_slice(&arr).unwrap()
-}
-
-fn signed_event(sk: &SigningKey, kind: u64, tags: Vec<Tag>, content: &str) -> Event {
-    let pk = crate::common::test_helpers::TEST_WALLET_PK;
-    let created_at = test_now();
-    let (id, id_bytes) = Event::compute_id(pk, created_at, kind, &tags, content).unwrap();
-    let sig = hex::encode(sk.sign_prehash(&id_bytes).unwrap().to_bytes());
-    Event {
-        id,
-        pubkey: pk.into(),
-        created_at,
-        kind,
-        tags,
-        content: content.into(),
-        sig,
-    }
-}
 
 fn ok_response(responses: &[EngineResponse]) -> (bool, String) {
     responses
@@ -1857,39 +1837,6 @@ fn test_req_with_a_non_hex_filter_value_is_closed_and_writes_nothing() {
             }
         }
     });
-}
-
-/// `MockStorage` that records which `info:` keys were read.
-struct InfoReads {
-    inner: MockStorage,
-    keys: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-}
-
-#[async_trait::async_trait(?Send)]
-impl crate::nostr::wallet_registry::Storage for InfoReads {
-    async fn get(&self, key: &str) -> Option<serde_json::Value> {
-        if key.starts_with("info:") {
-            self.keys.borrow_mut().push(key.to_string());
-        }
-        self.inner.get(key).await
-    }
-    async fn put_batch(
-        &self,
-        entries: std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<(), crate::nostr::error::StorageError> {
-        self.inner.put_batch(entries).await
-    }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
-    }
-    async fn list_page(
-        &self,
-        prefix: &str,
-        start_after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, serde_json::Value)>, crate::nostr::StorageError> {
-        self.inner.list_page(prefix, start_after, limit).await
-    }
 }
 
 #[test]
