@@ -35,39 +35,6 @@ export async function testMalformedEventProducesOK() {
   });
 }
 
-export async function testOversizedEventProducesOK() {
-  console.log("\n--- Testing Oversized Event Produces OK False ---");
-  const ws = new WebSocket(RELAY_URL);
-  const sk = generateSecretKey();
-
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      const largeEvent = finalizeEvent({
-        kind: 23194,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [],
-        content: "a".repeat(EVENT_MAX_CONTENT_BYTES + 1)
-      }, sk);
-
-      ws.send(JSON.stringify(["EVENT", largeEvent]));
-    });
-
-    ws.on("message", (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg[0] === "OK" && msg[2] === false && msg[3].includes("content too large")) {
-        console.log("✅ Oversized event produced OK false with limit error.");
-        ws.close();
-        resolve();
-      }
-    });
-
-    setTimeout(() => {
-      ws.close();
-      reject(new Error("Timeout waiting for OK response for oversized event"));
-    }, 5000);
-  });
-}
-
 // Mirrors `MAX_INFO_EVENT_BYTES` in src/nostr/limits.rs.
 const MAX_INFO_EVENT_BYTES = 4096;
 

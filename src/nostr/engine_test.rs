@@ -237,7 +237,7 @@ fn test_engine_uses_clock_for_event_verification() {
             "pubkey": "pk1",
             "created_at": now + 901,
             "kind": 23194,
-            "tags": [],
+            "tags": [["p", "pk2"]],
             "content": "test",
             "sig": "badsig"
         }])
@@ -272,7 +272,7 @@ fn test_engine_uses_clock_for_event_verification() {
             "pubkey": "pk1",
             "created_at": now + 901,
             "kind": 23194,
-            "tags": [],
+            "tags": [["p", "pk2"]],
             "content": "test",
             "sig": "badsig"
         }])
@@ -998,8 +998,7 @@ fn test_validate_event_accepts_nwc_kinds() {
                 Tag::P(String::from("recipient"), vec![]),
                 Tag::E("event".into(), vec![]),
             ],
-            23196 | 23197 => vec![Tag::P(String::from("recipient"), vec![])],
-            _ => vec![],
+            _ => vec![Tag::P(String::from("recipient"), vec![])],
         };
         let event = signed_event(&sk, kind, tags, "");
         assert_eq!(engine.validate_event(&event), Ok(()), "kind {kind}");

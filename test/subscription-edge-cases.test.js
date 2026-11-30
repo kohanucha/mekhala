@@ -2,20 +2,40 @@ import { WebSocket } from "ws";
 import { RELAY_URL } from "./env.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
+/**
+ * A `CLOSE` for a subscription that never existed is ignored: no answer, the
+ * socket stays open and keeps working.
+ */
 export async function testCloseNonExistentSub() {
   console.log("\n--- Testing CLOSE on Non-Existent Subscription ---");
   const ws = new WebSocket(RELAY_URL);
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      ws.send(JSON.stringify(["CLOSE", "never-created-sub"]));
-    });
-    setTimeout(() => {
-      console.log("✅ CLOSE on non-existent sub handled (no error).");
-      ws.close();
-      resolve();
-    }, 2000);
+  await new Promise((resolve, reject) => {
+    ws.on("open", resolve);
     ws.on("error", reject);
   });
+  try {
+    const answers = [];
+    ws.on("message", (data) => answers.push(JSON.parse(data.toString())));
+    ws.send(JSON.stringify(["CLOSE", "never-created-sub"]));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (answers.length > 0) {
+      throw new Error(`CLOSE of an unknown subscription got an answer: ${JSON.stringify(answers)}`);
+    }
+    if (ws.readyState !== WebSocket.OPEN) {
+      throw new Error("CLOSE of an unknown subscription closed the socket");
+    }
+
+    const author = getPublicKey(generateSecretKey());
+    ws.send(JSON.stringify(["REQ", "after-close", { kinds: [23194], authors: [author] }]));
+    const deadline = Date.now() + 5000;
+    while (!answers.some((m) => m[0] === "EOSE" && m[1] === "after-close")) {
+      if (Date.now() > deadline) throw new Error("no EOSE after the ignored CLOSE");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    console.log("✅ CLOSE on an unknown subscription is ignored and the socket keeps working.");
+  } finally {
+    ws.close();
+  }
 }
 
 export async function testReplaceSubscription() {

@@ -202,7 +202,8 @@ fn test_verify_valid_signature() {
     let sk_arr: [u8; 32] = sk_bytes.try_into().unwrap();
     let sk = SigningKey::from_slice(&sk_arr).unwrap();
 
-    let (id, id_bytes) = Event::compute_id(pk_hex, 1700000000, 23194, &[], "test").unwrap();
+    let tags = vec![Tag::P("cd".repeat(32), vec![])];
+    let (id, id_bytes) = Event::compute_id(pk_hex, 1700000000, 23194, &tags, "test").unwrap();
     let sig = hex::encode(sk.sign_prehash(&id_bytes).unwrap().to_bytes());
 
     let event = Event {
@@ -210,7 +211,7 @@ fn test_verify_valid_signature() {
         pubkey: pk_hex.into(),
         created_at: 1700000000,
         kind: 23194,
-        tags: vec![],
+        tags,
         content: "test".into(),
         sig,
     };
@@ -634,5 +635,15 @@ fn test_content_changed_after_signing_is_an_id_mismatch() {
     assert_eq!(
         event.verify(NOW, &Limits::default()),
         Err(RelayError::InvalidId)
+    );
+}
+
+/// A NIP-47 request must name its wallet: without `p` no wallet receives it.
+#[test]
+fn test_request_without_p_tag_is_refused() {
+    let event = signed(&key(1), 23194, vec![], "pay_invoice");
+    assert_eq!(
+        event.verify(NOW, &Limits::default()),
+        Err(RelayError::MissingTag("p".into()))
     );
 }
