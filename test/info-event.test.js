@@ -119,7 +119,7 @@ export async function testRealisticNwcFlow() {
       // Handle info event discovery — send NWC request
       if (msg[0] === "EVENT" && msg[1] === "app-info" && msg[2].kind === 13194) {
         clearTimeout(sentinel);
-        console.log("  ✅ App: discovered wallet via #p filter.");
+        console.log("  ✅ App: discovered wallet via authors filter.");
         const req = finalizeEvent({
           kind: 23194,
           created_at: Math.floor(Date.now() / 1000),
