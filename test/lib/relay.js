@@ -2,12 +2,12 @@ import { spawn, execSync } from "child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { wait } from "./lib/poll.js";
+import { wait } from "./poll.js";
 
-export { connect, refused, closedWithin } from "./lib/ws.js";
-export { wait } from "./lib/poll.js";
+export { connect, refused, closedWithin } from "./ws.js";
+export { wait } from "./poll.js";
 
-const projectRoot = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const projectRoot = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
 
 /**
  * Limits switched off by default so each scenario states exactly the gate it

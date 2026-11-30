@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { RELAY_URL } from "./env.js";
+import { RELAY_URL } from "../../lib/env.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -8,6 +8,9 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 // Mirrors `EVENT_MAX_CONTENT_BYTES` in wrangler.toml (98,304 = 96 KiB), which
 // covers the largest NIP-44 payload. Oversized content must exceed it.
 const EVENT_MAX_CONTENT_BYTES = 98304;
+
+// Mirrors `MAX_INFO_EVENT_BYTES` in src/nostr/limits.rs.
+const MAX_INFO_EVENT_BYTES = 4096;
 
 export async function testMalformedEventProducesOK() {
   console.log("\n--- Testing Malformed Event Produces OK False ---");
@@ -34,9 +37,6 @@ export async function testMalformedEventProducesOK() {
     }, 5000);
   });
 }
-
-// Mirrors `MAX_INFO_EVENT_BYTES` in src/nostr/limits.rs.
-const MAX_INFO_EVENT_BYTES = 4096;
 
 /// An info event over the size cap is refused and never cached, so a later
 /// discovery REQ for its author finds nothing.

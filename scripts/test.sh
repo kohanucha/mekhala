@@ -105,7 +105,7 @@ echo "Step 3: Starting local relay on port $PORT..."
 # socket arrives from 127.0.0.1 (one address, one network) and several tests
 # hold sockets open while waiting, so the gate would refuse healthy traffic.
 # Each gate has a dedicated test that starts its own relay — see
-# test/connection-limits.test.js.
+# test/suites/private/.
 npx wrangler dev --port $PORT --ip 127.0.0.1 --persist-to "$STATE_DIR" \
     --var CONN_MAX_PER_IP:0 \
     --var CONN_MAX_PER_ASN:0 \

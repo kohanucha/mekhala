@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { RELAY_URL } from "./env.js";
+import { RELAY_URL } from "../../lib/env.js";
 
 export async function testWebSocketMessageDelivery() {
   console.log("Testing WebSocket message delivery (websocket_message handler)...");
