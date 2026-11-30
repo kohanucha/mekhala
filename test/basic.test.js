@@ -1,5 +1,6 @@
 import { HTTP_URL, baseURL, httpProtocol, relaySecret } from "./env.js";
 import { refused } from "./relay-harness.js";
+import { PORTS } from "./lib/ports.js";
 
 export async function testAuth() {
   if (
@@ -153,7 +154,7 @@ export async function testAuthHeaders() {
 export async function testAuthModes() {
   console.log("\n--- Testing a relay with no secret ---");
   const { withRelay, connect, wait } = await import("./relay-harness.js");
-  const port = 8804;
+  const port = PORTS.authModes;
   const nip11 = { headers: { Accept: "application/nostr+json" } };
 
   await withRelay({ port, secret: null }, async ({ httpURL, wsURL, log }) => {

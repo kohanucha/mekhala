@@ -1,0 +1,20 @@
+/**
+ * Every port the suite uses, in one place. Scenarios that start a private
+ * relay each get their own, so a relay left behind cannot answer for another.
+ * `scripts/test.sh` frees the whole private range before and after a run.
+ */
+export const PORTS = {
+  shared: 8787,
+  maxConnections: 8788,
+  perAddress: 8789,
+  restart: 8790,
+  idleSweep: 8791,
+  eviction: 8792,
+  infoCacheCap: 8793,
+  infoCacheTtl: 8794,
+  messageBudget: 8802,
+  orphans: 8803,
+  authModes: 8804,
+  forgedIdentity: 8805,
+  evictionOrder: 8806,
+};

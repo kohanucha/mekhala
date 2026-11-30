@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import { RELAY_URL } from "./env.js";
 import { withRelay, connect, refused } from "./relay-harness.js";
+import { PORTS } from "./lib/ports.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 async function testRouting(ws, sk, pk) {
@@ -603,7 +604,7 @@ export async function testMaxConnections() {
   // about the cap itself, not about freeing a slot.
   const vars = { CONN_MAX_TOTAL: 3, CONN_EVICT_MIN_IDLE_SECONDS: 3600 };
 
-  await withRelay({ port: 8788, vars, secret: "limit-test-secret" }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.maxConnections, vars, secret: "limit-test-secret" }, async ({ wsURL }) => {
     const connections = [];
     for (let i = 0; i < 3; i++) {
       connections.push(await connect(wsURL));

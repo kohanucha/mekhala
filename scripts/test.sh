@@ -3,6 +3,11 @@
 # --- Configuration ---
 PORT=8787
 LOG_FILE="test/wrangler.log"
+# Ports of the private relays some scenarios start (test/lib/ports.js).
+PRIVATE_PORTS="$(seq 8788 8810)"
+# The shared relay's storage, fresh for every run so no state from an earlier
+# run (or from `npx wrangler dev` by hand) can decide a result.
+STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mekhala-shared-XXXXXX")"
 
 # --- Pre-flight: kill stale processes from prior runs ---
 # `wrangler dev` runs as `node .../wrangler-dist/cli.js dev ...`, so match that
@@ -26,26 +31,10 @@ cleanup() {
     pkill -9 -f "wrangler-dist/cli.js dev" 2>/dev/null || true
     pkill -9 -f "wrangler dev" 2>/dev/null || true
     pkill -9 -f "workerd" 2>/dev/null || true
-    # Port 8788 cleanup (from testMaxConnections in JS)
-    lsof -ti :8788 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8789/8791/8792 cleanup (from connection-limits tests in JS)
-    lsof -ti :8789 2>/dev/null | xargs kill -9 2>/dev/null || true
-    lsof -ti :8791 2>/dev/null | xargs kill -9 2>/dev/null || true
-    lsof -ti :8792 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8790 cleanup (from testRestartPersistence in JS)
-    lsof -ti :8790 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8793/8794 cleanup (from info-cache tests in JS)
-    lsof -ti :8793 2>/dev/null | xargs kill -9 2>/dev/null || true
-    lsof -ti :8794 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8802 cleanup (from the message budget test in JS)
-    lsof -ti :8802 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8803 cleanup (from the orphaned connection test in JS)
-    lsof -ti :8803 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8804 cleanup (from the relay-without-secret test in JS)
-    lsof -ti :8804 2>/dev/null | xargs kill -9 2>/dev/null || true
-    # Port 8805/8806 cleanup (forged identity headers, eviction order)
-    lsof -ti :8805 2>/dev/null | xargs kill -9 2>/dev/null || true
-    lsof -ti :8806 2>/dev/null | xargs kill -9 2>/dev/null || true
+    for port in $PRIVATE_PORTS; do
+        lsof -ti :"$port" 2>/dev/null | xargs kill -9 2>/dev/null || true
+    done
+    rm -rf "$STATE_DIR"
     echo "Cleanup complete."
     echo "Wrangler logs saved to: $LOG_FILE"
 }
@@ -56,7 +45,7 @@ echo "=============================="
 
 # 1. Run Rust Unit Tests
 echo "Step 1: Running Rust unit tests..."
-cargo test
+cargo test --locked
 if [ $? -ne 0 ]; then
     echo "❌ Rust unit tests failed!"
     exit 1
@@ -117,7 +106,7 @@ echo "Step 3: Starting local relay on port $PORT..."
 # hold sockets open while waiting, so the gate would refuse healthy traffic.
 # Each gate has a dedicated test that starts its own relay — see
 # test/connection-limits.test.js.
-npx wrangler dev --port $PORT --ip 127.0.0.1 \
+npx wrangler dev --port $PORT --ip 127.0.0.1 --persist-to "$STATE_DIR" \
     --var CONN_MAX_PER_IP:0 \
     --var CONN_MAX_PER_ASN:0 \
     --var CONN_IDLE_TIMEOUT_SECONDS:0 \
@@ -129,7 +118,7 @@ WRANGLER_PID=$!
 echo "Waiting for relay to start..."
 MAX_RETRIES=60
 COUNT=0
-while ! curl -s http://127.0.0.1:$PORT > /dev/null 2>&1; do
+while ! curl -s --max-time 2 http://127.0.0.1:$PORT > /dev/null 2>&1; do
     sleep 1
     COUNT=$((COUNT + 1))
     if [ $COUNT -ge $MAX_RETRIES ]; then

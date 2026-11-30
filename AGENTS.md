@@ -316,11 +316,9 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
   no Lightning node. Keep it aligned with the exact version pinned in
   `test/package.json`; its filters/tags are what Alby Go/Hub send.
   It runs against local and remote relays.
-- `test/restart-persistence.test.js` spawns its own `wrangler dev` on port
-  8790 with a temp `--persist-to` directory, kills it, restarts on the same
-  directory, and asserts the DO storage keys survive (`info:`, `infoid:`,
-  delete-by-e-tag). Local only; uses a separate state dir so it never clobbers
-  `.wrangler/state`.
+- `test/restart-persistence.test.js` runs two `withRelay` relays in a row on
+  one state directory and asserts the DO storage keys survive the restart
+  (`info:`, `infoid:`, delete-by-e-tag). Local only.
 - `test/relay-harness.js` (`withRelay`) starts a private `wrangler dev` for
   tests that need non-default limits, and its `QUIET_LIMITS` switch the
   connection gates off unless a scenario turns one on. Each relay runs in its
@@ -328,7 +326,16 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
   returns only once the port is released: `wrangler dev` is npx → node →
   workerd, so a layer that outlives the signal keeps the port bound, and a
   start that cannot bind hangs instead of failing. Scenarios reuse ports, so
-  the harness also clears the port before every start.
+  the harness also clears the port before every start. Each relay gets a
+  fresh temporary state directory unless the scenario passes `persistTo`
+  (`withStateDir` makes one to share across restarts).
+- `test/lib/`: the helpers every file shares — `assert.js` (`check`),
+  `poll.js` (`wait`, `until` with a deadline), `ws.js` (`connect`, `refused`,
+  `closedWithin`, `waitForMessage`, `publish`, `query`, `waitForEose`,
+  `closedReason`), `nostr.js` (`now`) and `ports.js`. Every private relay's
+  port is in `PORTS`; a new scenario takes the next free one there, and
+  `scripts/test.sh` frees 8788–8810 before and after a run. The shared relay
+  `scripts/test.sh` starts also uses a fresh state directory.
   `test/connection-limits.test.js` is where those gates are exercised — one
   scenario per gate (address/network caps, idle sweep, slot reclaiming).
 

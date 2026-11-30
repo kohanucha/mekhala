@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import { RELAY_URL } from "./env.js";
+import { until } from "./lib/poll.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 /** Filter values must be event ids or keys: 64 lowercase hex characters. */
@@ -401,13 +402,6 @@ export async function testSinceUntilExclude() {
     const received = [];
     ws.on("message", (data) => received.push(JSON.parse(data.toString())));
     const seen = (type, subId) => received.some((m) => m[0] === type && m[1] === subId);
-    const until = async (predicate, what) => {
-      const deadline = Date.now() + 5000;
-      while (!predicate()) {
-        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-    };
 
     const now = Math.floor(Date.now() / 1000);
     const subs = {
@@ -417,7 +411,7 @@ export async function testSinceUntilExclude() {
     };
     for (const [subId, filter] of Object.entries(subs)) {
       ws.send(JSON.stringify(["REQ", subId, filter]));
-      await until(() => seen("EOSE", subId), `EOSE for ${subId}`);
+      await until(() => seen("EOSE", subId), 5000, `EOSE for ${subId}`);
     }
 
     const event = finalizeEvent(
@@ -425,7 +419,7 @@ export async function testSinceUntilExclude() {
       sk,
     );
     ws.send(JSON.stringify(["EVENT", event]));
-    await until(() => seen("EVENT", "control"), "the event on the control subscription");
+    await until(() => seen("EVENT", "control"), 5000, "the event on the control subscription");
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     for (const subId of ["starts-later", "ended-earlier"]) {
