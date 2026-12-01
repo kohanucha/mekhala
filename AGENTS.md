@@ -24,6 +24,11 @@ This file is the only agent instruction file in the repository.
 - `cargo install worker-build` (the toolchain installs itself from
   `rust-toolchain.toml`)
 
+## Rust style
+`rustfmt` and `clippy::pedantic` (`-D warnings` in CI) enforce formatting and
+lints. The conventions they cannot check are in `docs/rust-style.md`; read it
+before writing Rust here.
+
 ## Required Env Vars
 - `AUTH_RELAY_SECRET` - optional password (set via Cloudflare dashboard). Set,
   the relay is private to `wss://host/<secret>` and any other path gets 404.
