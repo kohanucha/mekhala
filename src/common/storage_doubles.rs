@@ -214,20 +214,33 @@ impl Storage for InfoReads {
     }
 }
 
-/// `MockStorage` whose batch reads fail while `fail_reads` is set; writes
-/// still succeed, so a caller that ignored the failure would overwrite.
+/// `MockStorage` whose reads of keys starting with `prefix` fail while
+/// `fail_reads` is set (`""` fails every read). A failed `get` returns `None`,
+/// as `CloudflareStorage` does; a `get_batch` that asks for any such key
+/// returns `Err`. Writes still succeed, so a caller that took the failure for
+/// a missing key would overwrite or prune.
 pub struct ReadFailure {
     pub inner: MockStorage,
     pub fail_reads: std::rc::Rc<std::cell::Cell<bool>>,
+    pub prefix: &'static str,
+}
+
+impl ReadFailure {
+    fn fails(&self, key: &str) -> bool {
+        self.fail_reads.get() && key.starts_with(self.prefix)
+    }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Storage for ReadFailure {
     async fn get(&self, key: &str) -> Option<Value> {
+        if self.fails(key) {
+            return None;
+        }
         self.inner.get(key).await
     }
     async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
-        if self.fail_reads.get() {
+        if keys.iter().any(|k| self.fails(k)) {
             return Err(StorageError::from("read failed"));
         }
         self.inner.get_batch(keys).await

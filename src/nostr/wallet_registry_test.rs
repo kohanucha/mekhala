@@ -2851,6 +2851,7 @@ fn test_failed_read_does_not_overwrite_other_connections() {
         let storage = ReadFailure {
             inner: MockStorage::new(),
             fail_reads: std::rc::Rc::clone(&fail_reads),
+            prefix: "",
         };
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
         let alice = hex_authors(std::iter::once("alice".to_string()));
@@ -3454,4 +3455,128 @@ fn test_parse_conn_ids_drops_ids_that_do_not_fit_u32() {
         Vec::<u32>::new()
     );
     assert_eq!(parse_conn_ids(&serde_json::json!(3)), vec![3]);
+}
+
+// ── loading routing keys for an event ──
+
+fn hex_pk(label: &str) -> String {
+    crate::common::test_helpers::hex_key(label)
+}
+
+/// One filter over the given authors, any kind.
+fn authors_of(labels: &[&str]) -> Vec<Filter> {
+    vec![Filter {
+        authors: Some(labels.iter().map(|l| hex_pk(l)).collect()),
+        ..Default::default()
+    }]
+}
+
+/// A request to `wallet` that also references one event, so it touches
+/// `pk:<app>`, `pk:<wallet>`, `eid:<id>` and `etag:<ref>`.
+fn request_to(wallet: &str) -> Event {
+    crate::common::test_helpers::test_event(
+        "req",
+        &hex_pk("app"),
+        23194,
+        vec![
+            Tag::P(hex_pk(wallet), vec![]),
+            Tag::E(hex_pk("ref"), vec![]),
+        ],
+        1_000,
+    )
+}
+
+/// After a wake, the event's routing keys are read in one call and the
+/// connections they list in another, however many there are.
+#[test]
+fn test_event_after_wake_reads_keys_and_connections_in_two_calls() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        for id in 1..=3 {
+            let filters = authors_of(&["app", "wallet"]);
+            registry.subscribe(id, "s".into(), filters).await.unwrap();
+        }
+        let data = registry.storage.data.lock().unwrap().clone();
+        let counting = CountingStorage::new();
+        counting.inner.data.lock().unwrap().extend(data);
+        let mut registry = WalletRegistry::new(counting, test_limits(), test_now);
+
+        let responses = registry.match_event(&request_to("wallet")).await;
+
+        assert_eq!(registry.storage.ops.get(), 2);
+        let mut sent: Vec<u32> = send_targets(&responses).iter().map(|t| t.0).collect();
+        sent.sort_unstable();
+        assert_eq!(sent, vec![1, 2, 3]);
+    });
+}
+
+/// A `conn:` that cannot be read is not a connection that is gone: its
+/// membership stays, and the next event reaches it once reads work again.
+#[test]
+fn test_unreadable_connection_is_not_pruned_from_its_routing_key() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        let filters = authors_of(&["app"]);
+        registry.subscribe(1, "s".into(), filters).await.unwrap();
+        let fail_reads = std::rc::Rc::new(std::cell::Cell::new(true));
+        let storage = ReadFailure {
+            inner: MockStorage::new(),
+            fail_reads: std::rc::Rc::clone(&fail_reads),
+            prefix: "conn:",
+        };
+        let data = registry.storage.data.lock().unwrap().clone();
+        storage.inner.data.lock().unwrap().extend(data);
+        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
+
+        registry.match_event(&request_to("wallet")).await;
+        fail_reads.set(false);
+
+        let key = format!("pk:{}", hex_pk("app"));
+        assert_eq!(
+            registry.storage.inner.data.lock().unwrap().get(&key),
+            Some(&serde_json::json!([1]))
+        );
+        let responses = registry.match_event(&request_to("wallet")).await;
+        assert_eq!(send_targets(&responses), vec![(1, "s".to_string())]);
+    });
+}
+
+/// An id whose `conn:` is really gone is still pruned, from every key of the
+/// event, and a key left empty is deleted.
+#[test]
+fn test_connection_without_state_is_pruned_from_every_key() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        let filters = authors_of(&["app", "wallet"]);
+        registry
+            .subscribe(1, "s".into(), filters.clone())
+            .await
+            .unwrap();
+        registry.subscribe(2, "s".into(), filters).await.unwrap();
+        registry.storage.data.lock().unwrap().remove("conn:2");
+        let mut registry = simulate_hibernation(&registry.storage).await;
+
+        registry.match_event(&request_to("wallet")).await;
+
+        {
+            let data = registry.storage.data.lock().unwrap();
+            for label in ["app", "wallet"] {
+                let key = format!("pk:{}", hex_pk(label));
+                assert_eq!(data.get(&key), Some(&serde_json::json!([1])), "{label}");
+            }
+        }
+        registry.on_terminate(1).await;
+        registry
+            .storage
+            .data
+            .lock()
+            .unwrap()
+            .insert(format!("pk:{}", hex_pk("wallet")), serde_json::json!([9]));
+        registry.match_event(&request_to("wallet")).await;
+        let keys = stored_keys(&registry);
+        assert!(
+            !keys.iter().any(|k| k.starts_with("pk:")),
+            "a key whose every id is gone must be deleted: {keys:?}"
+        );
+    });
 }

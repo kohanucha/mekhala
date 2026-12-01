@@ -643,11 +643,11 @@ impl<S: Storage> WalletRegistry<S> {
             keys.push(format!("etag:{event_id}"));
         }
 
-        for key in keys {
-            for id in self.load_indexed(&key).await.unwrap_or_default() {
-                if woken.insert(id) {
-                    responses.push(RegistryResponse::WakeUp(id));
-                }
+        keys.sort_unstable();
+        keys.dedup();
+        for id in self.load_indexed(&keys).await {
+            if woken.insert(id) {
+                responses.push(RegistryResponse::WakeUp(id));
             }
         }
 
@@ -672,9 +672,7 @@ impl<S: Storage> WalletRegistry<S> {
         }
         let key = format!("conn:{conn_id}");
         if let Some(data) = self.storage.get(&key).await {
-            self.index.restore(conn_id, &data);
-            let count = self.index.get_subscriptions(conn_id).len();
-            log_info!("restored conn={} with {} subscriptions", conn_id, count);
+            self.restore_conn(conn_id, &data);
             return true;
         }
         log_debug!("load: conn={} not found in storage", conn_id);
@@ -689,30 +687,85 @@ impl<S: Storage> WalletRegistry<S> {
         self.index.sub_count(conn_id) > 0
     }
 
-    /// Loads every connection listed under a persisted routing key
-    /// (`pk:`, `eid:`, `etag:`), pruning entries whose connection state is
-    /// gone. Returns `None` when the key does not exist in storage.
-    async fn load_indexed(&mut self, key: &str) -> Option<Vec<u32>> {
-        let storage_ids = parse_conn_ids(&self.storage.get(key).await?);
+    fn restore_conn(&mut self, conn_id: u32, data: &Value) {
+        self.index.restore(conn_id, data);
+        let count = self.index.sub_count(conn_id);
+        log_info!("restored conn={} with {} subscriptions", conn_id, count);
+    }
+
+    /// Loads every connection listed under the persisted routing keys
+    /// (`pk:`, `eid:`, `etag:`) and returns the ids now in memory. Reads the
+    /// keys in one batch and the connections not yet in memory in another.
+    ///
+    /// An id whose `conn:` is confirmed missing is pruned from the keys. An id
+    /// whose `conn:` could not be read is left alone: pruning it would cut a
+    /// live connection off from every later event.
+    async fn load_indexed(&mut self, keys: &[String]) -> Vec<u32> {
+        let lists: Vec<(String, Vec<u32>)> = match self.get_all(keys).await {
+            Ok(stored) => stored
+                .into_iter()
+                .map(|(key, value)| (key, parse_conn_ids(&value)))
+                .collect(),
+            Err(e) => {
+                log_error!("routing key read failed: {}", e);
+                return Vec::new();
+            }
+        };
+
+        let mut missing: Vec<u32> = lists
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .filter(|id| self.index.sub_count(*id) == 0)
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        let (gone, unreadable) = match self.restore_conns(&missing).await {
+            Ok(gone) => (gone, HashSet::new()),
+            Err(e) => {
+                log_error!("connection state read failed: {}", e);
+                (HashSet::new(), missing.into_iter().collect())
+            }
+        };
 
         let mut loaded = Vec::new();
-        let mut stale = Vec::new();
-        for id in storage_ids {
-            if self.load(id).await {
-                loaded.push(id);
-            } else {
-                stale.push(id);
+        let mut emptied = Vec::new();
+        let mut pruned = HashMap::new();
+        for (key, ids) in lists {
+            let kept: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| !gone.contains(id))
+                .collect();
+            loaded.extend(kept.iter().filter(|id| !unreadable.contains(*id)));
+            if kept.is_empty() {
+                log_debug!("stale index cleaned: key={}", short(&key, 24));
+                emptied.push(key);
+            } else if kept.len() < ids.len() {
+                pruned.insert(key, serde_json::json!(kept));
             }
         }
-        if loaded.is_empty() {
-            log_debug!("stale index cleaned: key={}", short(key, 24));
-            self.storage.delete_batch(vec![key.to_string()]).await;
-        } else if !stale.is_empty() {
-            let mut entries = HashMap::new();
-            entries.insert(key.to_string(), serde_json::json!(loaded));
-            let _ = self.storage.put_batch(entries).await;
+        self.delete_all(&emptied).await;
+        if let Err(e) = self.put_all(pruned).await {
+            log_error!("stale index prune failed: {}", e);
         }
-        Some(loaded)
+        loaded
+    }
+
+    /// Restores the given connections from storage in one batch; returns the
+    /// ids that have no stored state.
+    async fn restore_conns(&mut self, ids: &[u32]) -> Result<HashSet<u32>, StorageError> {
+        let keys: Vec<String> = ids.iter().map(|id| format!("conn:{id}")).collect();
+        let stored = self.get_all(&keys).await?;
+        let mut gone = HashSet::new();
+        for (id, key) in ids.iter().zip(&keys) {
+            match stored.get(key) {
+                Some(data) => self.restore_conn(*id, data),
+                None => {
+                    gone.insert(*id);
+                }
+            }
+        }
+        Ok(gone)
     }
 
     /// Final teardown: drops live index entries and deletes persisted state
