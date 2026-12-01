@@ -34,8 +34,9 @@ pub struct Limits {
     /// Maximum number of routing keys (`pk:`, `eid:`, `etag:`) one
     /// connection may reference across all of its subscriptions.
     ///
-    /// Every key costs a storage read and a write on every `subscribe()`, so
-    /// without this bound a single `REQ` could ask for tens of thousands.
+    /// Every key is held in memory and read again when the connection closes
+    /// (`on_terminate`), so without this bound a few `REQ`s could ask for tens
+    /// of thousands.
     pub max_routing_keys_per_connection: usize,
     /// Maximum number of wallet-service info events kept in the cache
     /// (`info:` family). Each one also carries an `infoid:` reverse mapping.

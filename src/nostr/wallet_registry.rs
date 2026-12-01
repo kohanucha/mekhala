@@ -98,8 +98,7 @@ struct CachedInfo {
 }
 
 /// Snapshot of one connection's state, produced by the internal index and
-/// persisted under the `conn:<id>` key: the JSON to store (subscriptions)
-/// and the routing keys referenced by that connection's filters.
+/// persisted under the `conn:<id>` key.
 ///
 /// The cached wallet info event is deliberately *not* part of this snapshot:
 /// `info:<pubkey>` is the single source of truth, so a hibernated connection
@@ -108,12 +107,6 @@ struct CachedInfo {
 pub struct SavedState {
     /// JSON to persist for this connection.
     pub json: Value,
-    /// Public keys referenced by the connection's filters (`authors`, `#p`).
-    pub pubkeys: HashSet<String>,
-    /// Event IDs referenced by the connection's `ids` filters.
-    pub event_ids: HashSet<String>,
-    /// Event IDs referenced by the connection's `#e` filters.
-    pub e_tags: HashSet<String>,
 }
 
 type SubKey = (String, Vec<Filter>);
@@ -144,18 +137,23 @@ struct WalletIndex {
 /// subscriptions reference. `sync()` adds the connection to these keys, so
 /// removing subscriptions has to take it out again.
 fn referenced_keys(subs: &HashMap<String, Vec<Filter>>) -> HashSet<String> {
+    subs.values()
+        .flat_map(|filters| filter_keys(filters))
+        .collect()
+}
+
+/// Routing keys one subscription's filters reference.
+fn filter_keys(filters: &[Filter]) -> HashSet<String> {
     let mut keys = HashSet::new();
-    for filters in subs.values() {
-        for filter in filters {
-            for pk in filter.pubkeys() {
-                keys.insert(format!("pk:{pk}"));
-            }
-            for event_id in filter.ids.iter().flatten() {
-                keys.insert(format!("eid:{event_id}"));
-            }
-            for event_id in filter.e_tags.iter().flatten() {
-                keys.insert(format!("etag:{event_id}"));
-            }
+    for filter in filters {
+        for pk in filter.pubkeys() {
+            keys.insert(format!("pk:{pk}"));
+        }
+        for event_id in filter.ids.iter().flatten() {
+            keys.insert(format!("eid:{event_id}"));
+        }
+        for event_id in filter.e_tags.iter().flatten() {
+            keys.insert(format!("etag:{event_id}"));
         }
     }
     keys
@@ -432,28 +430,8 @@ impl WalletIndex {
             return None;
         }
 
-        let mut pubkeys = HashSet::new();
-        let mut event_ids = HashSet::new();
-        let mut e_tags = HashSet::new();
-        for filters in subscriptions.values() {
-            for filter in filters {
-                for pk in filter.pubkeys() {
-                    pubkeys.insert(pk);
-                }
-                if let Some(ids) = &filter.ids {
-                    event_ids.extend(ids.iter().cloned());
-                }
-                if let Some(ids) = &filter.e_tags {
-                    e_tags.extend(ids.iter().cloned());
-                }
-            }
-        }
-
         Some(SavedState {
             json: conn_state(&subscriptions),
-            pubkeys,
-            event_ids,
-            e_tags,
         })
     }
 
@@ -555,8 +533,8 @@ impl<S: Storage> WalletRegistry<S> {
             )));
         }
 
-        // `sync()` reads and rewrites every routing key of the connection, so
-        // the budget is checked against the whole connection, not this filter.
+        // The keys bound memory and teardown (`on_terminate` reads every one),
+        // so the budget is checked against the whole connection.
         let mut prospective = self.index.get_subscriptions(conn_id);
         let before = referenced_keys(&prospective);
         let previous = prospective.insert(sub_id.clone(), filters.clone());
@@ -575,8 +553,12 @@ impl<S: Storage> WalletRegistry<S> {
             )));
         }
 
+        // Every key of this `REQ`, not only the new ones: sending the same
+        // `REQ` again restores a membership that was lost.
+        let mut req_keys: Vec<String> = filter_keys(&filters).into_iter().collect();
+        req_keys.sort_unstable();
         self.index.subscribe(conn_id, sub_id.clone(), filters);
-        if let Err(e) = self.sync(conn_id).await {
+        if let Err(e) = self.sync(conn_id, &req_keys).await {
             log_error!(
                 "subscribe save failed: conn={} sub={}: {}",
                 conn_id,
@@ -622,7 +604,7 @@ impl<S: Storage> WalletRegistry<S> {
         self.index.unsubscribe(conn_id, sub_id.clone());
         let after = referenced_keys(&self.index.get_subscriptions(conn_id));
         self.leave_dropped_keys(conn_id, &before, &after).await;
-        if let Err(e) = self.sync(conn_id).await {
+        if let Err(e) = self.sync(conn_id, &[]).await {
             log_error!(
                 "unsubscribe sync failed: conn={} sub={} err={}",
                 conn_id,
@@ -1275,25 +1257,23 @@ impl<S: Storage> WalletRegistry<S> {
         }
     }
 
-    async fn sync(&self, conn_id: u32) -> Result<(), StorageError> {
+    /// Saves `conn:<id>` and adds the connection to `keys`, in one atomic write.
+    ///
+    /// Only the keys of the change are written, not every key the connection
+    /// references: the stored keys already list it (see ADR 0002), so a
+    /// `REQ` costs what it adds, not the size of the connection.
+    async fn sync(&self, conn_id: u32, keys: &[String]) -> Result<(), StorageError> {
         let Some(state) = self.index.save(conn_id) else {
             self.storage
                 .delete_batch(vec![format!("conn:{}", conn_id)])
                 .await;
             return Ok(());
         };
-        let keys: Vec<String> = state
-            .pubkeys
-            .iter()
-            .map(|pk| format!("pk:{pk}"))
-            .chain(state.event_ids.iter().map(|id| format!("eid:{id}")))
-            .chain(state.e_tags.iter().map(|id| format!("etag:{id}")))
-            .collect();
         // A failed read must not count as "no other connection": writing this
         // one alone would drop every other member of the key.
-        let mut stored = self.get_all(&keys).await?;
+        let mut stored = self.get_all(keys).await?;
         let mut entries = HashMap::from([(format!("conn:{conn_id}"), state.json)]);
-        for key in keys {
+        for key in keys.iter().cloned() {
             let mut ids = parse_conn_ids(&stored.remove(&key).unwrap_or(Value::Null));
             if !ids.contains(&conn_id) {
                 ids.push(conn_id);
