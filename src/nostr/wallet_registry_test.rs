@@ -576,7 +576,7 @@ fn test_unsubscribe_prunes_persisted_routing_indexes() {
             keys.is_empty(),
             "unsubscribe left persisted state behind: {keys:?}"
         );
-        assert!(!registry.load(1).await);
+        assert!(!registry.load(1).await.unwrap());
         assert_eq!(woken_by(&mut registry, "app-pk").await, Vec::<u32>::new());
     });
 }
@@ -1143,7 +1143,7 @@ fn test_hibernation_does_not_resurrect_stale_info_event() {
             .await;
 
         // Restoring the old connection must not clobber the newer event.
-        assert!(restarted.load(1).await);
+        assert!(restarted.load(1).await.unwrap());
         assert_eq!(
             restarted.index.get_info("wallet").map(|e| e.id),
             Some("info2".into()),
@@ -1184,7 +1184,7 @@ fn test_on_terminate_handles_numeric_pk_index() {
             .insert("pk:pk".into(), serde_json::json!(42));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(42).await);
+        assert!(registry.load(42).await.unwrap());
         registry.on_terminate(42).await;
 
         assert!(!data.lock().unwrap().contains_key("pk:pk"));
@@ -1203,7 +1203,7 @@ fn test_on_terminate_rewrites_shared_pk_index() {
             .insert("pk:pk".into(), serde_json::json!([1, 2]));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(2).await);
+        assert!(registry.load(2).await.unwrap());
         registry.on_terminate(2).await;
 
         assert_eq!(data.lock().unwrap()["pk:pk"], serde_json::json!([1]));
@@ -1220,7 +1220,7 @@ fn test_on_terminate_ignores_missing_pk_index() {
         data.lock().unwrap().remove("pk:ghost");
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(3).await);
+        assert!(registry.load(3).await.unwrap());
         registry.on_terminate(3).await;
 
         assert!(!data.lock().unwrap().contains_key("conn:3"));
@@ -1359,7 +1359,7 @@ fn test_on_terminate_keeps_numeric_pk_index_for_other_connections() {
             .insert("pk:pk".into(), serde_json::json!(99));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(42).await);
+        assert!(registry.load(42).await.unwrap());
         registry.on_terminate(42).await;
 
         assert_eq!(
@@ -2808,7 +2808,9 @@ fn test_sync_reads_routing_keys_in_full_batches() {
 
         registry.subscribe(1, "s".into(), filters).await.unwrap();
 
-        assert_eq!(registry.storage.ops.get(), 6);
+        // One read of `conn:1` (a connection with no subscription in memory is
+        // loaded before saving), three reads and three writes of 128 at most.
+        assert_eq!(registry.storage.ops.get(), 7);
         let data = registry.storage.inner.data.lock().unwrap();
         assert_eq!(data.keys().filter(|k| k.starts_with("pk:")).count(), 300);
     });
@@ -3578,5 +3580,197 @@ fn test_connection_without_state_is_pruned_from_every_key() {
             !keys.iter().any(|k| k.starts_with("pk:")),
             "a key whose every id is gone must be deleted: {keys:?}"
         );
+    });
+}
+
+// ── a failed read is not a missing key ──
+
+/// A registry woken over `from`'s data whose reads of `prefix` keys fail
+/// until the returned switch is turned off.
+fn woken_with_failing_reads(
+    from: &MockStorage,
+    prefix: &'static str,
+    limits: Limits,
+) -> (
+    WalletRegistry<ReadFailure>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+) {
+    let fail_reads = std::rc::Rc::new(std::cell::Cell::new(true));
+    let storage = ReadFailure {
+        inner: MockStorage::new(),
+        fail_reads: std::rc::Rc::clone(&fail_reads),
+        prefix,
+    };
+    let data = from.data.lock().unwrap().clone();
+    storage.inner.data.lock().unwrap().extend(data);
+    (WalletRegistry::new(storage, limits, test_now), fail_reads)
+}
+
+/// The idle sweep and eviction close only connections without a
+/// subscription; one whose state cannot be read must count as subscribed.
+#[test]
+fn test_unreadable_connection_counts_as_subscribed() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let (mut registry, _fail) =
+            woken_with_failing_reads(&registry.storage, "conn:", test_limits());
+
+        assert!(registry.has_subscriptions(1).await);
+        assert!(registry
+            .storage
+            .inner
+            .data
+            .lock()
+            .unwrap()
+            .contains_key("conn:1"));
+    });
+}
+
+/// A `REQ` on a connection whose stored subscriptions cannot be loaded is
+/// refused: saving only the new one would overwrite the others.
+#[test]
+fn test_subscribe_refuses_when_stored_subscriptions_cannot_be_loaded() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "old".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let (mut registry, fail) =
+            woken_with_failing_reads(&registry.storage, "conn:", test_limits());
+
+        let refused = registry
+            .subscribe(1, "new".into(), authors_of(&["other"]))
+            .await;
+        fail.set(false);
+
+        assert!(refused.is_err());
+        let data = registry.storage.inner.data.lock().unwrap();
+        let subs = &data["conn:1"]["subscriptions"];
+        assert!(subs.get("old").is_some(), "{subs}");
+        assert!(subs.get("new").is_none(), "{subs}");
+    });
+}
+
+/// Without the cached event, an older replayed one could replace it, so an
+/// unreadable `info:` stores nothing.
+#[test]
+fn test_unreadable_info_event_is_not_replaced() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), capped(10), test_now);
+        registry.cache_info(info_at("new", "wallet", 200)).await;
+        let (mut registry, fail) = woken_with_failing_reads(&registry.storage, "info:", capped(10));
+
+        registry.cache_info(info_at("old", "wallet", 100)).await;
+        fail.set(false);
+
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert_eq!(data["info:wallet"]["id"], "new");
+        assert!(!data.contains_key("infoid:old"));
+    });
+}
+
+/// An orphan whose state cannot be read is left for the next pass, which is
+/// not recorded as done.
+#[test]
+fn test_orphan_sweep_skips_unreadable_connections() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let (mut registry, fail) =
+            woken_with_failing_reads(&registry.storage, "conn:", test_limits());
+
+        registry.prune_orphaned_connections(&live(&[]), 3600).await;
+        fail.set(false);
+
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert!(data.contains_key("conn:1"));
+        assert_eq!(
+            data[&format!("pk:{}", hex_pk("wallet"))],
+            serde_json::json!([1])
+        );
+        assert!(!data.contains_key(ORPHAN_SWEEP_KEY));
+    });
+}
+
+/// A connection already in memory is not read again.
+#[test]
+fn test_load_of_a_live_connection_reads_nothing() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        registry.storage.reset_ops();
+
+        assert!(registry.load(1).await.unwrap());
+        assert_eq!(registry.storage.ops.get(), 0);
+    });
+}
+
+/// Reads of the info cache that fail answer "nothing cached" for this call
+/// and change nothing; a deletion still removes `info:`.
+#[test]
+fn test_unreadable_info_reads_change_nothing() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), capped(10), test_now);
+        registry.cache_info(info_at("e1", "wallet", 200)).await;
+        let (mut registry, fail) = woken_with_failing_reads(&registry.storage, "info", capped(10));
+
+        assert!(registry.get_info("wallet").await.is_none());
+        assert!(registry.find_info_pubkey_by_id("e1").await.is_none());
+        assert!(!registry.delete_info_by_event("e1", "wallet").await);
+        assert!(registry
+            .storage
+            .inner
+            .data
+            .lock()
+            .unwrap()
+            .contains_key("info:wallet"));
+
+        registry.delete_info("wallet").await;
+        fail.set(false);
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert!(!data.contains_key("info:wallet"));
+        assert!(
+            data.contains_key("infoid:e1"),
+            "kept: its event was unreadable"
+        );
+    });
+}
+
+/// When the last pass time cannot be read, the sweep waits for the next alarm.
+#[test]
+fn test_orphan_sweep_waits_when_its_last_pass_is_unreadable() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let (mut registry, _fail) =
+            woken_with_failing_reads(&registry.storage, ORPHAN_SWEEP_KEY, test_limits());
+
+        assert_eq!(
+            registry.prune_orphaned_connections(&live(&[]), 3600).await,
+            0
+        );
+        assert!(registry
+            .storage
+            .inner
+            .data
+            .lock()
+            .unwrap()
+            .contains_key("conn:1"));
     });
 }

@@ -77,8 +77,8 @@ impl MockStorage {
 
 #[async_trait(?Send)]
 impl Storage for MockStorage {
-    async fn get(&self, key: &str) -> Option<Value> {
-        self.data.lock().unwrap().get(key).cloned()
+    async fn get(&self, key: &str) -> Result<Option<Value>, crate::nostr::StorageError> {
+        Ok(self.data.lock().unwrap().get(key).cloned())
     }
     async fn put_batch(
         &self,

@@ -43,8 +43,9 @@ const INFO_LIST_PAGE_SIZE: usize = 128;
 /// `etag:<event id>`, `info:<pubkey>` and `infoid:<event id>` conventions.
 #[async_trait(?Send)]
 pub trait Storage {
-    /// Reads the JSON value stored under `key`, if any.
-    async fn get(&self, key: &str) -> Option<Value>;
+    /// Reads the JSON value stored under `key`; `Ok(None)` when there is
+    /// none. `Err` when the read failed: callers must not read that as "absent".
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError>;
     /// Reads up to [`MAX_STORAGE_BATCH`] keys in one call; a key with no value
     /// is absent from the map. `Err` when the read failed, never a partial map.
     async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError>;
@@ -538,6 +539,13 @@ impl<S: Storage> WalletRegistry<S> {
         sub_id: String,
         filters: Vec<Filter>,
     ) -> crate::nostr::Result<()> {
+        // Saving without the stored subscriptions would overwrite them.
+        if let Err(e) = self.load(conn_id).await {
+            log_error!("subscribe load failed: conn={}: {}", conn_id, e);
+            return Err(crate::nostr::RelayError::Generic(
+                "could not save subscription".to_string(),
+            ));
+        }
         let count = self.index.sub_count(conn_id);
         let replacing = self.index.has_subscription(conn_id, &sub_id);
         if !replacing && count >= self.limits.max_subscriptions_per_connection {
@@ -666,24 +674,35 @@ impl<S: Storage> WalletRegistry<S> {
     /// index; returns whether it has subscriptions afterwards. The cached
     /// info event is read lazily from `info:<pubkey>`, never from the
     /// connection snapshot.
-    pub async fn load(&mut self, conn_id: u32) -> bool {
-        if !self.index.get_subscriptions(conn_id).is_empty() {
-            return true;
+    ///
+    /// # Errors
+    ///
+    /// When `conn:<id>` could not be read; the connection may still have
+    /// subscriptions.
+    pub async fn load(&mut self, conn_id: u32) -> Result<bool, StorageError> {
+        if self.index.sub_count(conn_id) > 0 {
+            return Ok(true);
         }
         let key = format!("conn:{conn_id}");
-        if let Some(data) = self.storage.get(&key).await {
+        if let Some(data) = self.storage.get(&key).await? {
             self.restore_conn(conn_id, &data);
-            return true;
+            return Ok(true);
         }
         log_debug!("load: conn={} not found in storage", conn_id);
-        false
+        Ok(false)
     }
 
     /// Whether the connection holds at least one subscription right now,
     /// reading its persisted state first so a hibernating wallet is never
     /// mistaken for an idle client.
+    ///
+    /// A connection whose state cannot be read counts as subscribed, so it is
+    /// not closed for being idle.
     pub async fn has_subscriptions(&mut self, conn_id: u32) -> bool {
-        self.load(conn_id).await;
+        if let Err(e) = self.load(conn_id).await {
+            log_error!("load failed, keeping conn={}: {}", conn_id, e);
+            return true;
+        }
         self.index.sub_count(conn_id) > 0
     }
 
@@ -806,10 +825,17 @@ impl<S: Storage> WalletRegistry<S> {
             .and_then(|entry| entry.1.clone())
         {
             Some(previous) => Some(previous),
-            None => {
-                self.read_info_event(&format!("info:{}", event.pubkey))
-                    .await
-            }
+            None => match self
+                .read_info_event(&format!("info:{}", event.pubkey))
+                .await
+            {
+                Ok(previous) => previous,
+                Err(e) => {
+                    // Without the previous event, an older one could replace it.
+                    log_error!("info not cached, previous unreadable: {}", e);
+                    return;
+                }
+            },
         };
 
         if previous
@@ -1049,11 +1075,13 @@ impl<S: Storage> WalletRegistry<S> {
             return 0;
         }
         let now = (self.clock)();
-        let last = self
-            .storage
-            .get(ORPHAN_SWEEP_KEY)
-            .await
-            .and_then(|value| value.as_u64());
+        let last = match self.storage.get(ORPHAN_SWEEP_KEY).await {
+            Ok(value) => value.and_then(|value| value.as_u64()),
+            Err(e) => {
+                log_error!("orphan sweep skipped: {}", e);
+                return 0;
+            }
+        };
         if last.is_some_and(|last| now.saturating_sub(last) < interval) {
             return 0;
         }
@@ -1066,12 +1094,17 @@ impl<S: Storage> WalletRegistry<S> {
                 return 0;
             }
         };
+        let mut complete = true;
         for &id in &orphans {
             // Loaded first so `on_terminate` knows which routing keys to clean.
-            self.load(id).await;
+            if let Err(e) = self.load(id).await {
+                log_error!("orphan sweep: conn={} unreadable: {}", id, e);
+                complete = false;
+                continue;
+            }
             self.on_terminate(id).await;
         }
-        if orphans.len() < ORPHAN_SWEEP_LIMIT {
+        if complete && orphans.len() < ORPHAN_SWEEP_LIMIT {
             let entries = HashMap::from([(ORPHAN_SWEEP_KEY.to_string(), Value::from(now))]);
             let _ = self.storage.put_batch(entries).await;
         }
@@ -1149,15 +1182,23 @@ impl<S: Storage> WalletRegistry<S> {
             return Some(event);
         }
 
-        let event = self.read_info_event(&format!("info:{pubkey}")).await?;
+        let event = match self.read_info_event(&format!("info:{pubkey}")).await {
+            Ok(event) => event?,
+            Err(e) => {
+                log_error!("info read failed: pk={}: {}", short(pubkey, 8), e);
+                return None;
+            }
+        };
         log_debug!("info restored from storage: pk={}", short(pubkey, 8));
         self.index.cache_info(event.clone());
         Some(event)
     }
 
-    async fn read_info_event(&self, key: &str) -> Option<Event> {
-        let val = self.storage.get(key).await?;
-        serde_json::from_value::<Event>(val).ok()
+    /// The info event stored under `key`; `Ok(None)` when there is none or it
+    /// does not parse.
+    async fn read_info_event(&self, key: &str) -> Result<Option<Event>, StorageError> {
+        let value = self.storage.get(key).await?;
+        Ok(value.and_then(|value| serde_json::from_value::<Event>(value).ok()))
     }
 
     /// Removes the cached info event authored by `pubkey` from memory and
@@ -1168,7 +1209,14 @@ impl<S: Storage> WalletRegistry<S> {
 
         let stored_event = match removed {
             Some(event) => Some(event),
-            None => self.read_info_event(&format!("info:{pubkey}")).await,
+            None => self
+                .read_info_event(&format!("info:{pubkey}"))
+                .await
+                .unwrap_or_else(|e| {
+                    // The deletion still goes ahead; only `infoid:` may stay.
+                    log_warn!("info delete: event unreadable, infoid kept: {}", e);
+                    None
+                }),
         };
 
         let mut keys = vec![format!("info:{pubkey}")];
@@ -1192,11 +1240,13 @@ impl<S: Storage> WalletRegistry<S> {
         if let Some(pubkey) = self.index.find_info_pubkey_by_id(event_id) {
             return Some(pubkey);
         }
-        self.storage
-            .get(&format!("infoid:{event_id}"))
-            .await?
-            .as_str()
-            .map(str::to_string)
+        match self.storage.get(&format!("infoid:{event_id}")).await {
+            Ok(value) => value?.as_str().map(str::to_string),
+            Err(e) => {
+                log_error!("infoid read failed: {}", e);
+                None
+            }
+        }
     }
 
     /// Handles a kind `5` deletion that references an info event by id: the

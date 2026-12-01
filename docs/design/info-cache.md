@@ -75,7 +75,8 @@ the message budget and the connection caps are what limit it today.
 
 `cache_info` writes the new event before it touches anything else: when the
 write fails, memory, the hint and the previous event's `infoid:` mapping stay
-as they were.
+as they were. When the cached event cannot be read, nothing is written: the
+replaceable rule needs it, and without it a replayed older event would win.
 
 ## Scope: author-only discovery
 
