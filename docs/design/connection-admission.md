@@ -1,0 +1,51 @@
+# Connection admission
+
+How the relay decides which WebSocket upgrades it accepts, and how it removes connections that are idle or gone.
+
+Every WebSocket upgrade passes three gates in
+`CloudflareTransport::accept_new_connection`, in this order:
+
+1. `CONN_MAX_PER_IP` — connections sharing one address tag.
+2. `CONN_MAX_PER_ASN` — connections sharing one autonomous system.
+3. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
+   connection **that holds no subscription** is closed to free a slot (only
+   when it has been idle at least `CONN_EVICT_MIN_IDLE_SECONDS`); with no such
+   connection the upgrade gets 429.
+
+The identity is decided in the Worker, not in the Durable Object: `connect()`
+reads `cf.asn()` and `CF-Connecting-IP`, hashes the address into a fixed-length
+tag, then sets `x-mekhala-client-ip-tag` / `x-mekhala-client-asn` on the
+forwarded request after deleting any client-supplied value under those names
+(`src/cloudflare/identity.rs`). Per-address counting is therefore only as
+trustworthy as `CF-Connecting-IP`; `asn` is edge-derived and is the
+rotation-resistant backstop.
+
+Identity and a last-seen timestamp ride on the WebSocket attachment
+(`serialize_attachment`), so they survive hibernation at no storage cost; the
+timestamp is refreshed at most every 30 s. `CONN_IDLE_TIMEOUT_SECONDS` closes
+connections that hold no subscription and have been silent that long, driven
+by the Durable Object alarm (`alarm()`), which re-arms itself every
+`CONN_SWEEP_SECONDS` while sockets exist.
+
+## Connections lost without a close
+
+A deploy, an eviction or a crash drops every socket of the old instance, and
+the new instance never gets a close event for them. Their `conn:` state and
+`pk:`/`eid:`/`etag:` memberships would otherwise stay forever: `load_indexed`
+only prunes ids whose `conn:` is missing, and here it is present. Two paths
+remove them:
+
+- **On the next event** (`process_responses`): a `WakeUp` whose socket is not
+  in `get_websockets()` calls `on_terminate` and skips any send to that id.
+  Hibernated sockets stay listed, so a missing one is really gone.
+- **On the alarm** (`WalletRegistry::prune_orphaned_connections`): compares the
+  `conn:` keys with the live socket ids and removes the rest, for subscribers
+  no event ever reaches. A full pass runs at most once per
+  `CONN_ORPHAN_SWEEP_SECONDS` (one `get` of `orphan_sweep_at` otherwise) and removes
+  at most 128; a pass cut short by that limit is not recorded, so the next
+  alarm continues. The sweep holds the engine lock, so a new connection cannot
+  save state between reading the sockets and comparing them with storage.
+
+Trade-offs: per-address caps put CGNAT and corporate NAT users in one bucket,
+so keep them generous (or disable them) where that matters; a wallet that is
+merely idle keeps its subscription and is never swept.
