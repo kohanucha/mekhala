@@ -51,7 +51,7 @@ impl CountingStorage {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for CountingStorage {
-    async fn get(&self, key: &str) -> Option<Value> {
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError> {
         self.count_op();
         self.inner.get(key).await
     }
@@ -99,7 +99,7 @@ pub struct PartialFailure {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for PartialFailure {
-    async fn get(&self, key: &str) -> Option<Value> {
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError> {
         self.inner.get(key).await
     }
     async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
@@ -147,7 +147,7 @@ impl ListFailure {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for ListFailure {
-    async fn get(&self, key: &str) -> Option<Value> {
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError> {
         self.inner.get(key).await
     }
     async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
@@ -186,7 +186,7 @@ pub struct InfoReads {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for InfoReads {
-    async fn get(&self, key: &str) -> Option<serde_json::Value> {
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError> {
         if key.starts_with("info:") {
             self.keys.borrow_mut().push(key.to_string());
         }
@@ -215,9 +215,8 @@ impl Storage for InfoReads {
 }
 
 /// `MockStorage` whose reads of keys starting with `prefix` fail while
-/// `fail_reads` is set (`""` fails every read). A failed `get` returns `None`,
-/// as `CloudflareStorage` does; a `get_batch` that asks for any such key
-/// returns `Err`. Writes still succeed, so a caller that took the failure for
+/// `fail_reads` is set (`""` fails every read): `get` of such a key, or a
+/// `get_batch` that asks for one, returns `Err`. Writes still succeed, so a caller that took the failure for
 /// a missing key would overwrite or prune.
 pub struct ReadFailure {
     pub inner: MockStorage,
@@ -233,9 +232,9 @@ impl ReadFailure {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for ReadFailure {
-    async fn get(&self, key: &str) -> Option<Value> {
+    async fn get(&self, key: &str) -> Result<Option<Value>, StorageError> {
         if self.fails(key) {
-            return None;
+            return Err(StorageError::from("read failed"));
         }
         self.inner.get(key).await
     }

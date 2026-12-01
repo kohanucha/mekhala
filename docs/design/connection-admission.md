@@ -10,7 +10,10 @@ Every WebSocket upgrade passes three gates in
 3. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
    connection **that holds no subscription** is closed to free a slot (only
    when it has been idle at least `CONN_EVICT_MIN_IDLE_SECONDS`); with no such
-   connection the upgrade gets 429.
+   connection the upgrade gets 429. A connection whose stored state cannot be
+   read counts as subscribed, for eviction and the idle sweep alike: closing
+   a hibernated wallet would delete its `conn:`, while a full relay only
+   costs the newcomer a 429.
 
 The identity is decided in the Worker, not in the Durable Object: `connect()`
 reads `cf.asn()` and `CF-Connecting-IP`, hashes the address into a fixed-length

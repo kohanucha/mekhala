@@ -44,8 +44,14 @@ pub struct CloudflareStorage {
 
 #[async_trait::async_trait(?Send)]
 impl Storage for CloudflareStorage {
-    async fn get(&self, key: &str) -> Option<serde_json::Value> {
-        self.storage.get(key).await.ok().flatten()
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, crate::nostr::StorageError> {
+        self.storage
+            .get(key)
+            .await
+            .map_err(|e| crate::nostr::StorageError::from(e.to_string()))
     }
     async fn get_batch(
         &self,
@@ -471,7 +477,10 @@ impl CloudflareTransport {
             return None;
         };
 
-        let _ = engine.load(id).await;
+        // A failed load is caught again by `subscribe`, which refuses to save.
+        if let Err(e) = engine.load(id).await {
+            log_error!("wake_up: conn={} state unreadable: {}", id, e);
+        }
 
         self.connections
             .borrow_mut()
