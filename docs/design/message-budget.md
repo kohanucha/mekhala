@@ -17,8 +17,8 @@ id and a fresh window, so the admission caps — not this budget — are what bo
 how often a client can start over; the budget bounds what one connection can
 spend while it is here.
 
-Why it exists: one `REQ` re-reads and rewrites the connection's routing index
-(up to `SUB_MAX_ROUTING_KEYS` keys), and an `EVENT` pays a Schnorr
+Why it exists: one `REQ` reads and writes every routing key its filters
+reference (up to 400 under the default filter limits), and an `EVENT` pays a Schnorr
 check, all inside the one Durable Object every connection of a region shares.
 Without a budget, one client could keep that object busy and starve everyone
 else. Two smaller rules go with it:
@@ -26,7 +26,7 @@ else. Two smaller rules go with it:
 - A `CLOSE` for a subscription the connection does not have returns before
   touching storage (`WalletRegistry::unsubscribe` checks
   `WalletIndex::has_subscription` first), so repeating it costs only the
-  budget unit, not a snapshot rewrite.
+  budget unit, not a write of `conn:<id>`.
 - A refused frame is not counted, so a client that backs off keeps the rest of
   its window.
 

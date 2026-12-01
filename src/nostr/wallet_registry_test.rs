@@ -3774,3 +3774,83 @@ fn test_orphan_sweep_waits_when_its_last_pass_is_unreadable() {
             .contains_key("conn:1"));
     });
 }
+
+// ── a save writes what the change adds ──
+
+/// A connection with 900 routing keys that subscribes to one more key reads
+/// and writes that key and `conn:` only, not all 900.
+#[test]
+fn test_req_on_a_large_connection_writes_only_its_own_keys() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        let many = hex_authors((0..900).map(|i| format!("k{i}")));
+        registry.subscribe(1, "many".into(), many).await.unwrap();
+        registry.storage.reset_ops();
+        registry.storage.put_sizes.borrow_mut().clear();
+
+        registry
+            .subscribe(1, "one".into(), authors_of(&["one"]))
+            .await
+            .unwrap();
+
+        assert_eq!(registry.storage.ops.get(), 2, "one read, one write");
+        assert_eq!(*registry.storage.put_sizes.borrow(), vec![2]);
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert_eq!(
+            data[&format!("pk:{}", hex_pk("one"))],
+            serde_json::json!([1])
+        );
+    });
+}
+
+/// A `CLOSE` rewrites `conn:` and removes only the keys no remaining
+/// subscription references.
+#[test]
+fn test_close_on_a_large_connection_writes_only_its_own_keys() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        let many = hex_authors((0..900).map(|i| format!("k{i}")));
+        registry.subscribe(1, "many".into(), many).await.unwrap();
+        registry
+            .subscribe(1, "one".into(), authors_of(&["one"]))
+            .await
+            .unwrap();
+        registry.storage.reset_ops();
+        registry.storage.put_sizes.borrow_mut().clear();
+
+        registry.unsubscribe(1, "one".into()).await.unwrap();
+
+        // Read and delete `pk:<one>`, then write `conn:1`.
+        assert_eq!(registry.storage.ops.get(), 3);
+        assert_eq!(*registry.storage.put_sizes.borrow(), vec![1]);
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert!(!data.contains_key(&format!("pk:{}", hex_pk("one"))));
+        assert_eq!(
+            data[&format!("pk:{}", hex_pk("k0"))],
+            serde_json::json!([1])
+        );
+    });
+}
+
+/// Sending the same `REQ` again restores a routing membership that was lost,
+/// even though the connection's keys did not change.
+#[test]
+fn test_repeated_req_restores_a_lost_membership() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let key = format!("pk:{}", hex_pk("wallet"));
+        registry.storage.data.lock().unwrap().remove(&key);
+
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+
+        let data = registry.storage.data.lock().unwrap();
+        assert_eq!(data.get(&key), Some(&serde_json::json!([1])));
+    });
+}
