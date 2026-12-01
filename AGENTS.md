@@ -19,6 +19,7 @@ This file is the only agent instruction file in the repository.
 | Unit tests | `cargo test` | Rust-only tests |
 | Format | `cargo fmt --all -- --check` | rustfmt defaults, no `rustfmt.toml`; CI fails on drift |
 | Integration tests | `./scripts/test.sh` | Full pipeline: test → build → wrangler → node |
+| All CI gates | `./scripts/ci-local.sh [gate ...]` | Every step of `pr.yml` plus mutants, one log per gate; keep in sync with the workflow |
 
 ## Build Requirements
 - `cargo install worker-build` (the toolchain installs itself from
