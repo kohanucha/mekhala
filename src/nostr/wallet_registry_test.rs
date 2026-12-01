@@ -1,5 +1,5 @@
 use super::*;
-use crate::common::storage_doubles::{CountingStorage, ListFailure, PartialFailure};
+use crate::common::storage_doubles::{CountingStorage, ListFailure, PartialFailure, ReadFailure};
 use crate::common::test_helpers::{
     seed_subscription, set_test_time, simulate_hibernation, test_limits, test_now, MockStorage,
 };
@@ -1499,7 +1499,8 @@ fn test_prune_retired_keys_drains_in_bounded_batches() {
             "one pass must stop at the limit"
         );
         passes += 1;
-        while removed > 0 {
+        // Bounded: a sweep whose deletes do nothing must fail here, not hang.
+        while removed > 0 && passes < 3 {
             removed = registry.prune_retired_keys().await;
             if removed > 0 {
                 passes += 1;
@@ -2794,6 +2795,80 @@ fn test_put_all_uses_the_fewest_full_batches() {
         sizes.sort_unstable();
         assert_eq!(sizes, vec![44, MAX_STORAGE_BATCH, MAX_STORAGE_BATCH]);
         assert_eq!(registry.storage.inner.data.lock().unwrap().len(), 300);
+    });
+}
+
+/// `sync()` reads a connection's routing keys in batches, not one call per
+/// key: 300 keys are three reads and three writes.
+#[test]
+fn test_sync_reads_routing_keys_in_full_batches() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        let filters = hex_authors((0..300).map(|i| format!("k{i}")));
+
+        registry.subscribe(1, "s".into(), filters).await.unwrap();
+
+        assert_eq!(registry.storage.ops.get(), 6);
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert_eq!(data.keys().filter(|k| k.starts_with("pk:")).count(), 300);
+    });
+}
+
+/// Leaving more routing keys than one storage call takes still removes the
+/// connection from all of them, and keeps the other members of a shared key.
+#[test]
+fn test_leaving_more_keys_than_one_call_takes_removes_every_membership() {
+    futures::executor::block_on(async {
+        for terminate in [true, false] {
+            let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+            let shared = hex_authors(std::iter::once("shared".to_string()));
+            registry.subscribe(2, "s".into(), shared).await.unwrap();
+            let many = hex_authors((0..200).map(|i| format!("k{i}")).chain(["shared".into()]));
+            registry.subscribe(1, "s".into(), many).await.unwrap();
+
+            if terminate {
+                registry.on_terminate(1).await;
+            } else {
+                registry.unsubscribe(1, "s".into()).await.unwrap();
+            }
+
+            let shared_key = format!("pk:{}", crate::common::test_helpers::hex_key("shared"));
+            let mut keys = stored_keys(&registry);
+            keys.sort();
+            assert_eq!(keys, vec!["conn:2".to_string(), shared_key.clone()]);
+            let data = registry.storage.data.lock().unwrap();
+            assert_eq!(data.get(&shared_key), Some(&serde_json::json!([2])));
+        }
+    });
+}
+
+/// A routing key that cannot be read is not taken as empty: writing this
+/// connection alone would drop every other connection listed there.
+#[test]
+fn test_failed_read_does_not_overwrite_other_connections() {
+    futures::executor::block_on(async {
+        let fail_reads = std::rc::Rc::new(std::cell::Cell::new(false));
+        let storage = ReadFailure {
+            inner: MockStorage::new(),
+            fail_reads: std::rc::Rc::clone(&fail_reads),
+        };
+        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
+        let alice = hex_authors(std::iter::once("alice".to_string()));
+        registry
+            .subscribe(2, "s".into(), alice.clone())
+            .await
+            .unwrap();
+
+        fail_reads.set(true);
+        let refused = registry.subscribe(1, "s".into(), alice).await;
+        fail_reads.set(false);
+
+        assert!(refused.is_err());
+        assert!(!registry.index.has_subscription(1, "s"));
+        let key = format!("pk:{}", crate::common::test_helpers::hex_key("alice"));
+        let data = registry.storage.inner.data.lock().unwrap();
+        assert_eq!(data.get(&key), Some(&serde_json::json!([2])));
+        assert!(!data.contains_key("conn:1"));
     });
 }
 

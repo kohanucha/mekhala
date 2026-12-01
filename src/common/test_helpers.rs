@@ -98,7 +98,24 @@ impl Storage for MockStorage {
         }
         Ok(())
     }
+    async fn get_batch(
+        &self,
+        keys: Vec<String>,
+    ) -> Result<HashMap<String, Value>, crate::nostr::StorageError> {
+        if keys.len() > crate::nostr::wallet_registry::MAX_STORAGE_BATCH {
+            return Err(crate::nostr::StorageError::from("too many keys in one get"));
+        }
+        let data = self.data.lock().unwrap();
+        Ok(keys
+            .into_iter()
+            .filter_map(|k| data.get(&k).cloned().map(|v| (k, v)))
+            .collect())
+    }
     async fn delete_batch(&self, keys: Vec<String>) {
+        // Durable Object storage refuses the whole call, and the caller only logs.
+        if keys.len() > crate::nostr::wallet_registry::MAX_STORAGE_BATCH {
+            return;
+        }
         let mut data = self.data.lock().unwrap();
         for k in keys {
             data.remove(&k);

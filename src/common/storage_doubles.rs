@@ -55,6 +55,10 @@ impl Storage for CountingStorage {
         self.count_op();
         self.inner.get(key).await
     }
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
+        self.count_op();
+        self.inner.get_batch(keys).await
+    }
     async fn put_batch(
         &self,
         entries: std::collections::HashMap<String, Value>,
@@ -97,6 +101,9 @@ pub struct PartialFailure {
 impl Storage for PartialFailure {
     async fn get(&self, key: &str) -> Option<Value> {
         self.inner.get(key).await
+    }
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
+        self.inner.get_batch(keys).await
     }
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
         let holds_conn = entries.keys().any(|k| k.starts_with("conn:"));
@@ -143,6 +150,9 @@ impl Storage for ListFailure {
     async fn get(&self, key: &str) -> Option<Value> {
         self.inner.get(key).await
     }
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
+        self.inner.get_batch(keys).await
+    }
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
         self.inner.put_batch(entries).await
     }
@@ -182,6 +192,9 @@ impl Storage for InfoReads {
         }
         self.inner.get(key).await
     }
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
+        self.inner.get_batch(keys).await
+    }
     async fn put_batch(
         &self,
         entries: std::collections::HashMap<String, serde_json::Value>,
@@ -197,6 +210,40 @@ impl Storage for InfoReads {
         start_after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<(String, serde_json::Value)>, crate::nostr::StorageError> {
+        self.inner.list_page(prefix, start_after, limit).await
+    }
+}
+
+/// `MockStorage` whose batch reads fail while `fail_reads` is set; writes
+/// still succeed, so a caller that ignored the failure would overwrite.
+pub struct ReadFailure {
+    pub inner: MockStorage,
+    pub fail_reads: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Storage for ReadFailure {
+    async fn get(&self, key: &str) -> Option<Value> {
+        self.inner.get(key).await
+    }
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError> {
+        if self.fail_reads.get() {
+            return Err(StorageError::from("read failed"));
+        }
+        self.inner.get_batch(keys).await
+    }
+    async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
+        self.inner.put_batch(entries).await
+    }
+    async fn delete_batch(&self, keys: Vec<String>) {
+        self.inner.delete_batch(keys).await;
+    }
+    async fn list_page(
+        &self,
+        prefix: &str,
+        start_after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Value)>, StorageError> {
         self.inner.list_page(prefix, start_after, limit).await
     }
 }

@@ -19,9 +19,8 @@ const RETIRED_KEY_PREFIXES: [&str; 2] = ["info-p:", "rate:"];
 
 /// How many retired keys one sweep removes, across every family.
 ///
-/// `Storage::delete_batch` issues one storage call per key and a deployed relay
-/// can hold thousands of them. Bounding one pass keeps the Durable Object alarm
-/// short; the next alarm continues where this one stopped.
+/// A deployed relay can hold thousands of them. Bounding one pass keeps the
+/// Durable Object alarm short; the next alarm continues where this one stopped.
 const RETIRED_KEY_SWEEP_LIMIT: usize = 128;
 
 /// Most entries one storage call may carry: Durable Object `put`, `get` and
@@ -46,10 +45,14 @@ const INFO_LIST_PAGE_SIZE: usize = 128;
 pub trait Storage {
     /// Reads the JSON value stored under `key`, if any.
     async fn get(&self, key: &str) -> Option<Value>;
+    /// Reads up to [`MAX_STORAGE_BATCH`] keys in one call; a key with no value
+    /// is absent from the map. `Err` when the read failed, never a partial map.
+    async fn get_batch(&self, keys: Vec<String>) -> Result<HashMap<String, Value>, StorageError>;
     /// Writes (or overwrites) all entries in one batch; `Err` carries the
     /// backend failure as a [`StorageError`].
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError>;
-    /// Removes the given keys; deletions are best-effort (no error path).
+    /// Removes up to [`MAX_STORAGE_BATCH`] keys in one call; deletions are
+    /// best-effort (no error path).
     async fn delete_batch(&self, keys: Vec<String>);
     /// Up to `limit` entries whose key starts with `prefix`, in key order,
     /// beginning after `start_after` when given.
@@ -719,9 +722,8 @@ impl<S: Storage> WalletRegistry<S> {
 
         self.index.disconnect(id);
 
-        for key in keys {
-            self.remove_conn_from_index(key, id).await;
-        }
+        let keys: Vec<String> = keys.into_iter().collect();
+        self.remove_conn_from_keys(&keys, id).await;
 
         log_debug!("deleted conn state: conn={}", id);
         self.storage
@@ -878,7 +880,7 @@ impl<S: Storage> WalletRegistry<S> {
                 "info cache: dropping {} unreadable entries",
                 cached.malformed.len()
             );
-            self.storage.delete_batch(cached.malformed).await;
+            self.delete_all(&cached.malformed).await;
         }
 
         let now = (self.clock)();
@@ -968,7 +970,7 @@ impl<S: Storage> WalletRegistry<S> {
             keys.push(format!("infoid:{}", event.id));
         }
 
-        self.storage.delete_batch(keys).await;
+        self.delete_all(&keys).await;
         self.forget_info_events(events.len());
         for event in &events {
             self.index.delete_info(&event.pubkey);
@@ -1084,9 +1086,8 @@ impl<S: Storage> WalletRegistry<S> {
         if keys.is_empty() {
             return 0;
         }
-        let removed = keys.len();
-        self.storage.delete_batch(keys).await;
-        removed
+        self.delete_all(&keys).await;
+        keys.len()
     }
 
     /// Loads the cached event for `pubkey` without applying the time to live.
@@ -1172,28 +1173,31 @@ impl<S: Storage> WalletRegistry<S> {
     }
 
     async fn sync(&self, conn_id: u32) -> Result<(), StorageError> {
-        if let Some(state) = self.index.save(conn_id) {
-            let mut entries = HashMap::new();
-            entries.insert(format!("conn:{conn_id}"), state.json);
-            for pk in state.pubkeys {
-                self.append_conn(&mut entries, format!("pk:{pk}"), conn_id)
-                    .await;
-            }
-            for event_id in state.event_ids {
-                self.append_conn(&mut entries, format!("eid:{event_id}"), conn_id)
-                    .await;
-            }
-            for event_id in state.e_tags {
-                self.append_conn(&mut entries, format!("etag:{event_id}"), conn_id)
-                    .await;
-            }
-            self.put_all(entries).await?;
-        } else {
+        let Some(state) = self.index.save(conn_id) else {
             self.storage
                 .delete_batch(vec![format!("conn:{}", conn_id)])
                 .await;
+            return Ok(());
+        };
+        let keys: Vec<String> = state
+            .pubkeys
+            .iter()
+            .map(|pk| format!("pk:{pk}"))
+            .chain(state.event_ids.iter().map(|id| format!("eid:{id}")))
+            .chain(state.e_tags.iter().map(|id| format!("etag:{id}")))
+            .collect();
+        // A failed read must not count as "no other connection": writing this
+        // one alone would drop every other member of the key.
+        let mut stored = self.get_all(&keys).await?;
+        let mut entries = HashMap::from([(format!("conn:{conn_id}"), state.json)]);
+        for key in keys {
+            let mut ids = parse_conn_ids(&stored.remove(&key).unwrap_or(Value::Null));
+            if !ids.contains(&conn_id) {
+                ids.push(conn_id);
+            }
+            entries.insert(key, serde_json::json!(ids));
         }
-        Ok(())
+        self.put_all(entries).await
     }
 
     /// Rewrites only `conn:<id>` from the live index, deleting it when the
@@ -1230,13 +1234,26 @@ impl<S: Storage> WalletRegistry<S> {
         futures::future::join_all(puts).await.into_iter().collect()
     }
 
-    /// Adds `conn_id` to the persisted connection list under `key`.
-    async fn append_conn(&self, entries: &mut HashMap<String, Value>, key: String, conn_id: u32) {
-        let mut ids = parse_conn_ids(&self.storage.get(&key).await.unwrap_or(Value::Null));
-        if !ids.contains(&conn_id) {
-            ids.push(conn_id);
+    /// Reads `keys` in calls of at most [`MAX_STORAGE_BATCH`], all started
+    /// together.
+    async fn get_all(&self, keys: &[String]) -> Result<HashMap<String, Value>, StorageError> {
+        let gets = keys
+            .chunks(MAX_STORAGE_BATCH)
+            .map(|chunk| self.storage.get_batch(chunk.to_vec()));
+        let mut values = HashMap::new();
+        for batch in futures::future::join_all(gets).await {
+            values.extend(batch?);
         }
-        entries.insert(key, serde_json::json!(ids));
+        Ok(values)
+    }
+
+    /// Deletes `keys` in calls of at most [`MAX_STORAGE_BATCH`], all started
+    /// together.
+    async fn delete_all(&self, keys: &[String]) {
+        let deletes = keys
+            .chunks(MAX_STORAGE_BATCH)
+            .map(|chunk| self.storage.delete_batch(chunk.to_vec()));
+        futures::future::join_all(deletes).await;
     }
 
     /// Takes `conn_id` out of the routing keys in `before` that `after` no
@@ -1247,23 +1264,36 @@ impl<S: Storage> WalletRegistry<S> {
         before: &HashSet<String>,
         after: &HashSet<String>,
     ) {
-        for key in before.difference(after) {
-            self.remove_conn_from_index(key.clone(), conn_id).await;
-        }
+        let dropped: Vec<String> = before.difference(after).cloned().collect();
+        self.remove_conn_from_keys(&dropped, conn_id).await;
     }
 
-    /// Removes `conn_id` from the persisted connection list under `key`.
-    async fn remove_conn_from_index(&self, key: String, conn_id: u32) {
-        if let Some(val) = self.storage.get(&key).await {
-            let ids = parse_conn_ids(&val);
-            let new_ids: Vec<u32> = ids.into_iter().filter(|x| *x != conn_id).collect();
-            if new_ids.is_empty() {
-                self.storage.delete_batch(vec![key]).await;
-            } else {
-                let mut entries = HashMap::new();
-                entries.insert(key, serde_json::json!(new_ids));
-                let _ = self.storage.put_batch(entries).await;
+    /// Takes `conn_id` out of the persisted connection lists under `keys`,
+    /// deleting each list it leaves empty. Best-effort: failures are logged.
+    async fn remove_conn_from_keys(&self, keys: &[String], conn_id: u32) {
+        let stored = match self.get_all(keys).await {
+            Ok(stored) => stored,
+            Err(e) => {
+                log_error!("routing index read failed: conn={}: {}", conn_id, e);
+                return;
             }
+        };
+        let mut emptied = Vec::new();
+        let mut kept = HashMap::new();
+        for (key, value) in stored {
+            let ids: Vec<u32> = parse_conn_ids(&value)
+                .into_iter()
+                .filter(|x| *x != conn_id)
+                .collect();
+            if ids.is_empty() {
+                emptied.push(key);
+            } else {
+                kept.insert(key, serde_json::json!(ids));
+            }
+        }
+        self.delete_all(&emptied).await;
+        if let Err(e) = self.put_all(kept).await {
+            log_error!("routing index update failed: conn={}: {}", conn_id, e);
         }
     }
 }
