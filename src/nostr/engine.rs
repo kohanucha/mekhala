@@ -1,9 +1,10 @@
 use super::limits::MAX_SUB_ID_LENGTH;
+use super::nip_01::PartialClientMessage;
 use super::wallet_registry::{RegistryResponse, Storage, WalletRegistry};
-use super::{Event, Filter, Limits, RelayMessage};
-use crate::util::short;
-use crate::{log_debug, log_info, log_warn};
-use std::collections::{HashMap, HashSet};
+use super::{ClientMessage, Event, Filter, Limits, RelayMessage};
+use crate::util::{short, LOG_TEXT_BYTES};
+use crate::{log_debug, log_error, log_info, log_warn};
+use std::collections::HashSet;
 
 /// An action the transport must perform after the engine handles a message.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +54,65 @@ impl<S: Storage> NostrEngine<S> {
         }
     }
 
+    /// Handles one NIP-01 text frame from `conn_id`: an `EVENT` is checked and
+    /// answered with `OK` before anything it causes, a `REQ` subscribes, a
+    /// `CLOSE` unsubscribes. A frame that does not parse gets `OK false` when
+    /// its event id can be read, and a `NOTICE` otherwise.
+    pub async fn handle_frame(&mut self, conn_id: u32, text: &str) -> Vec<EngineResponse> {
+        match ClientMessage::from_json(text) {
+            Ok(ClientMessage::Event(event)) => self.handle_event(conn_id, event).await,
+            Ok(ClientMessage::Req(sub_id, filters)) => {
+                log_info!(
+                    "← conn={} RECV REQ sub={} filters={}",
+                    conn_id,
+                    short(&sub_id, 16),
+                    filters.len()
+                );
+                self.handle_req(conn_id, sub_id, filters).await
+            }
+            Ok(ClientMessage::Close(sub_id)) => {
+                log_info!("← conn={} RECV CLOSE sub={}", conn_id, short(&sub_id, 16));
+                self.process_close(conn_id, sub_id).await
+            }
+            Err(e) => {
+                log_error!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
+                let message = match PartialClientMessage::from_json(text) {
+                    Some(PartialClientMessage::Event(id)) => {
+                        RelayMessage::Ok(id, false, format!("parse failed: {e}"))
+                    }
+                    None => RelayMessage::Notice(format!("parse failed: {e}")),
+                };
+                vec![EngineResponse::send(conn_id, message)]
+            }
+        }
+    }
+
+    async fn handle_event(&mut self, conn_id: u32, event: Event) -> Vec<EngineResponse> {
+        log_info!(
+            "← conn={} RECV EVENT kind={} pk={} id={}",
+            conn_id,
+            event.kind,
+            short(&event.pubkey, 8),
+            short(&event.id, 8)
+        );
+        match self.validate_event(&event) {
+            Ok(()) => {
+                log_debug!("✓ EVENT accepted id={}", short(&event.id, 8));
+                let ok = RelayMessage::Ok(event.id.clone(), true, String::new());
+                let mut responses = vec![EngineResponse::send(conn_id, ok)];
+                responses.extend(self.route_verified_event(event).await);
+                responses
+            }
+            Err((event_id, error)) => {
+                log_warn!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error);
+                vec![EngineResponse::send(
+                    conn_id,
+                    RelayMessage::Ok(event_id, false, error),
+                )]
+            }
+        }
+    }
+
     /// Validate an event without routing it. Returns `Ok(event_id)` if
     /// accepted, or `Err((event_id, error_message))` if rejected.
     pub fn validate_event(&self, event: &Event) -> Result<(), (String, String)> {
@@ -73,18 +133,14 @@ impl<S: Storage> NostrEngine<S> {
 
     /// Route a pre-verified event. Does NOT send OK — the caller is responsible
     /// for sending OK immediately upon successful validation (per NIP-01).
-    pub async fn route_verified_event(
-        &mut self,
-        connection_id: u32,
-        event: Event,
-    ) -> Vec<EngineResponse> {
+    pub async fn route_verified_event(&mut self, event: Event) -> Vec<EngineResponse> {
         if event.kind == 13194 {
             log_info!("info cached: pk={}", short(&event.pubkey, 8));
             self.process_info_event(event.clone()).await;
         } else if event.kind == 5 {
             self.process_deletion_event(&event).await;
         }
-        self.route_event(connection_id, event).await
+        self.route_event(event).await
     }
 
     /// Handles a `REQ`: rejects oversized subscriptions and overly broad
@@ -140,15 +196,6 @@ impl<S: Storage> NostrEngine<S> {
         self.process_req(id, sub_id, filters).await
     }
 
-    /// Registers a freshly accepted connection and returns any responses to
-    /// emit; currently registration only, so the vector is empty (the relay
-    /// sends nothing until the client issues `REQ`).
-    pub async fn on_connect(&mut self, id: u32) -> Vec<EngineResponse> {
-        log_debug!("connect conn={}", id);
-        self.add_connection(id, HashMap::new()).await;
-        Vec::new()
-    }
-
     async fn process_info_event(&mut self, event: Event) {
         log_debug!("persist info: pk={}", short(&event.pubkey, 8));
         self.registry.cache_info(event).await;
@@ -187,7 +234,7 @@ impl<S: Storage> NostrEngine<S> {
     }
 
     /// Route event to subscribers without sending OK (caller already sent it).
-    async fn route_event(&mut self, _connection_id: u32, event: Event) -> Vec<EngineResponse> {
+    async fn route_event(&mut self, event: Event) -> Vec<EngineResponse> {
         let mut responses = Vec::new();
 
         let registry_responses = self.registry.match_event(&event).await;
@@ -279,7 +326,7 @@ impl<S: Storage> NostrEngine<S> {
     /// Ends a subscription and persists the change; returns no responses.
     pub async fn process_close(&mut self, id: u32, sub_id: String) -> Vec<EngineResponse> {
         log_debug!("close conn={} sub={}", id, short(&sub_id, 16));
-        let _ = self.registry.unsubscribe(id, sub_id).await;
+        self.registry.unsubscribe(id, sub_id).await;
         Vec::new()
     }
 
@@ -315,14 +362,6 @@ impl<S: Storage> NostrEngine<S> {
     /// deleted.
     pub async fn prune_retired_keys(&mut self) -> usize {
         self.registry.prune_retired_keys().await
-    }
-
-    /// Registers the given subscriptions for a connection, ignoring
-    /// individual failures (best-effort restore path).
-    pub async fn add_connection(&mut self, id: u32, subscriptions: HashMap<String, Vec<Filter>>) {
-        for (sub_id, filters) in subscriptions {
-            let _ = self.registry.subscribe(id, sub_id, filters).await;
-        }
     }
 
     /// Restores the connection's subscriptions from storage into the live

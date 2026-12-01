@@ -174,7 +174,7 @@ fn test_hibernation_subscribe_cycles() {
             .await
             .unwrap();
 
-        registry.unsubscribe(1, "sub1".into()).await.unwrap();
+        registry.unsubscribe(1, "sub1".into()).await;
 
         registry
             .subscribe(
@@ -569,7 +569,7 @@ fn test_unsubscribe_prunes_persisted_routing_indexes() {
             assert!(stored.contains_key("etag:req-id"));
         }
 
-        registry.unsubscribe(1, "rpc_sub".into()).await.unwrap();
+        registry.unsubscribe(1, "rpc_sub".into()).await;
 
         let keys: Vec<String> = data.lock().unwrap().keys().cloned().collect();
         assert!(
@@ -598,7 +598,7 @@ fn test_unsubscribe_keeps_shared_index_membership() {
             .await
             .unwrap();
 
-        registry.unsubscribe(1, "a".into()).await.unwrap();
+        registry.unsubscribe(1, "a".into()).await;
 
         {
             let stored = data.lock().unwrap();
@@ -606,7 +606,7 @@ fn test_unsubscribe_keeps_shared_index_membership() {
             assert!(stored.contains_key("conn:1"));
         }
 
-        registry.unsubscribe(1, "b".into()).await.unwrap();
+        registry.unsubscribe(1, "b".into()).await;
 
         let keys: Vec<String> = data.lock().unwrap().keys().cloned().collect();
         assert!(
@@ -716,11 +716,7 @@ fn test_unsubscribe_graceful_on_storage_failure() {
 
         registry.storage.fail_put_batch = true;
 
-        let result = registry.unsubscribe(1, "sub1".into()).await;
-        assert!(
-            result.is_ok(),
-            "unsubscribe should not propagate storage error"
-        );
+        registry.unsubscribe(1, "sub1".into()).await;
 
         assert!(
             !has_subscription(&registry, 1, "sub1"),
@@ -935,7 +931,7 @@ fn test_unsubscribe_clears_live_index_and_conn_state() {
             .unwrap();
         assert!(data.lock().unwrap().contains_key("pk:pk"));
 
-        registry.unsubscribe(1, "s1".into()).await.unwrap();
+        registry.unsubscribe(1, "s1".into()).await;
 
         assert!(
             !registry.index.pk_index.contains_key("pk"),
@@ -1293,7 +1289,7 @@ fn test_unsubscribe_keeps_pk_index_while_info_is_cached() {
             .await
             .unwrap();
 
-        registry.unsubscribe(1, "s1".into()).await.unwrap();
+        registry.unsubscribe(1, "s1".into()).await;
 
         // The last subscription is gone, but the pk index entry still owns the
         // cached info event and must survive.
@@ -1699,8 +1695,8 @@ fn test_unsubscribe_stops_secondary_index_routing() {
             .await
             .unwrap();
 
-        registry.unsubscribe(1, "sub-e".into()).await.unwrap();
-        registry.unsubscribe(1, "sub-id".into()).await.unwrap();
+        registry.unsubscribe(1, "sub-e".into()).await;
+        registry.unsubscribe(1, "sub-id".into()).await;
 
         let responses = registry.match_event(&response_event("resp1", "req1")).await;
         assert!(
@@ -1723,7 +1719,7 @@ fn test_unsubscribe_keeps_other_subscription_in_same_index() {
             .await
             .unwrap();
 
-        registry.unsubscribe(1, "sub-a".into()).await.unwrap();
+        registry.unsubscribe(1, "sub-a".into()).await;
 
         let responses = registry.match_event(&response_event("resp1", "req1")).await;
         assert_eq!(send_targets(&responses), vec![(1, "sub-b".into())]);
@@ -1746,14 +1742,14 @@ fn test_unsubscribe_prunes_secondary_index_keys() {
         assert!(registry.index.e_index.contains_key("req1"));
         assert!(registry.index.id_index.contains_key("resp1"));
 
-        registry.unsubscribe(1, "sub-e".into()).await.unwrap();
+        registry.unsubscribe(1, "sub-e".into()).await;
         assert!(
             registry.index.e_index.is_empty(),
             "an index key with no subscribers must be pruned"
         );
         assert!(registry.index.id_index.contains_key("resp1"));
 
-        registry.unsubscribe(1, "sub-id".into()).await.unwrap();
+        registry.unsubscribe(1, "sub-id".into()).await;
         assert!(
             registry.index.id_index.is_empty(),
             "an index key with no subscribers must be pruned"
@@ -2218,7 +2214,7 @@ fn test_has_subscriptions_reports_live_state() {
             .unwrap();
         assert!(registry.has_subscriptions(1).await);
 
-        registry.unsubscribe(1, "sub1".into()).await.unwrap();
+        registry.unsubscribe(1, "sub1".into()).await;
         assert!(
             !registry.has_subscriptions(1).await,
             "closing the last subscription leaves nothing"
@@ -2608,12 +2604,12 @@ fn test_close_for_an_unknown_subscription_touches_no_storage() {
         // it is otherwise a cheap way to charge the whole routing index.
         let ops = registry.storage.ops.clone();
         registry.storage.reset_ops();
-        registry.unsubscribe(1, "missing".into()).await.unwrap();
+        registry.unsubscribe(1, "missing".into()).await;
         assert_eq!(ops.get(), 0, "an unknown CLOSE must not touch storage");
 
         // The counter does see real work: closing a subscription that exists
         // rewrites the snapshot and prunes the index.
-        registry.unsubscribe(1, "known".into()).await.unwrap();
+        registry.unsubscribe(1, "known".into()).await;
         assert!(
             ops.get() > 0,
             "closing a live subscription must persist the change"
@@ -2831,7 +2827,7 @@ fn test_leaving_more_keys_than_one_call_takes_removes_every_membership() {
             if terminate {
                 registry.on_terminate(1).await;
             } else {
-                registry.unsubscribe(1, "s".into()).await.unwrap();
+                registry.unsubscribe(1, "s".into()).await;
             }
 
             let shared_key = format!("pk:{}", crate::common::test_helpers::hex_key("shared"));
@@ -3818,7 +3814,7 @@ fn test_close_on_a_large_connection_writes_only_its_own_keys() {
         registry.storage.reset_ops();
         registry.storage.put_sizes.borrow_mut().clear();
 
-        registry.unsubscribe(1, "one".into()).await.unwrap();
+        registry.unsubscribe(1, "one".into()).await;
 
         // Read and delete `pk:<one>`, then write `conn:1`.
         assert_eq!(registry.storage.ops.get(), 3);

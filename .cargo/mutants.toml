@@ -27,8 +27,6 @@ examine_globs = [
 exclude_re = [
   # `now()` divides the wasm clock; that branch is cfg'd out of native builds.
   'replace / with [%*] in now',
-  # Equivalent: the body is already `Vec::new()`.
-  'on_connect -> Vec<EngineResponse> with vec!\[',
   # Need a WebSocket, State, Request or Env, which a native test cannot
   # build. Covered by the integration suite (test/suites/private/admission,
   # budget and sweeps, and test/suites/shared/http).
