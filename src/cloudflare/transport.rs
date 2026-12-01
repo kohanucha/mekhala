@@ -44,6 +44,31 @@ impl Storage for CloudflareStorage {
     async fn get(&self, key: &str) -> Option<serde_json::Value> {
         self.storage.get(key).await.ok().flatten()
     }
+    async fn get_batch(
+        &self,
+        keys: Vec<String>,
+    ) -> Result<std::collections::HashMap<String, serde_json::Value>, crate::nostr::StorageError>
+    {
+        let map = self
+            .storage
+            .get_multiple(keys)
+            .await
+            .map_err(|e| crate::nostr::StorageError::from(e.to_string()))?;
+        let mut values = std::collections::HashMap::new();
+        map.for_each(&mut |value, key| {
+            let Some(key) = key.as_string() else {
+                return;
+            };
+            // `Null` like `list_page`: readers treat it as an empty list.
+            let value =
+                serde_wasm_bindgen::from_value::<serde_json::Value>(value).unwrap_or_else(|_| {
+                    log_warn!("get_batch: unreadable '{}'", key);
+                    serde_json::Value::Null
+                });
+            values.insert(key, value);
+        });
+        Ok(values)
+    }
     async fn put_batch(
         &self,
         entries: std::collections::HashMap<String, serde_json::Value>,
@@ -63,10 +88,9 @@ impl Storage for CloudflareStorage {
         Ok(())
     }
     async fn delete_batch(&self, keys: Vec<String>) {
-        for k in &keys {
-            if let Err(e) = self.storage.delete(k).await {
-                log_warn!("delete_batch: delete for '{}' failed: {}", k, e);
-            }
+        let count = keys.len();
+        if let Err(e) = self.storage.delete_multiple(keys).await {
+            log_warn!("delete_batch: {} keys not deleted: {}", count, e);
         }
     }
     async fn list_page(
