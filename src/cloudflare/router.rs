@@ -40,7 +40,7 @@ fn handle_options() -> Result<Response> {
 fn handle_auth(_req: &Request, ctx: &RouteContext<()>) -> Result<Option<Response>> {
     let config = CloudflareConfig::from_env(&ctx.env);
     let policy = auth::from_config(&config);
-    let provided_secret = ctx.param("secret").map(|s| s.as_str()).unwrap_or_default();
+    let provided_secret = ctx.param("secret").map(String::as_str).unwrap_or_default();
 
     match policy.check_access(provided_secret) {
         Ok(()) => Ok(None),

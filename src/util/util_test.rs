@@ -37,5 +37,8 @@ fn test_short_multibyte_boundary() {
 #[test]
 fn test_now_returns_nonzero() {
     let t = now();
-    assert!(t > 1700000000, "now() should return recent unix timestamp");
+    assert!(
+        t > 1_700_000_000,
+        "now() should return recent unix timestamp"
+    );
 }

@@ -577,7 +577,7 @@ fn test_unsubscribe_prunes_persisted_routing_indexes() {
             "unsubscribe left persisted state behind: {keys:?}"
         );
         assert!(!registry.load(1).await);
-        assert!(woken_by(&mut registry, "app-pk").await.is_empty());
+        assert_eq!(woken_by(&mut registry, "app-pk").await, Vec::<u32>::new());
     });
 }
 
@@ -627,7 +627,7 @@ fn test_registry_lazy_deletion() {
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
 
         let result = woken_by(&mut registry, "stale").await;
-        assert!(result.is_empty());
+        assert_eq!(result, Vec::<u32>::new());
 
         let data = registry.storage.data.lock().unwrap();
         assert!(!data.contains_key("pk:stale"));
@@ -776,7 +776,7 @@ fn test_wake_up_ignores_an_unreadable_pk_index() {
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
         let ids = woken_by(&mut registry, "weird").await;
-        assert!(ids.is_empty());
+        assert_eq!(ids, Vec::<u32>::new());
     });
 }
 
@@ -1615,7 +1615,7 @@ fn test_e_tag_only_filter_requires_matching_kind() {
             vec![Tag::E("req1".into(), vec![])],
             1000,
         );
-        assert!(send_targets(&registry.match_event(&deletion).await).is_empty());
+        assert_eq!(send_targets(&registry.match_event(&deletion).await), []);
     });
 }
 
@@ -1842,7 +1842,7 @@ fn test_replacing_subscription_prunes_unused_routing_keys() {
             keys,
             vec!["conn:1", "eid:new-id", "etag:new-id", "pk:new-pk"]
         );
-        assert!(woken_by(&mut registry, "old-pk").await.is_empty());
+        assert_eq!(woken_by(&mut registry, "old-pk").await, Vec::<u32>::new());
         assert_eq!(woken_by(&mut registry, "new-pk").await, vec![1]);
     });
 }
@@ -2748,7 +2748,7 @@ fn test_failed_new_subscription_is_not_live() {
         assert!(!has_subscription(&registry, 1, "lost"));
         assert_eq!(registry.index.sub_count(1), 1);
         let bob = crate::common::test_helpers::test_event("e1", "bob", 23194, vec![], 0);
-        assert!(send_targets(&registry.match_event(&bob).await).is_empty());
+        assert_eq!(send_targets(&registry.match_event(&bob).await), []);
     });
 }
 
@@ -2775,7 +2775,7 @@ fn test_failed_replace_keeps_previous_filters_live() {
             vec![(1, "s".to_string())]
         );
         let bob = crate::common::test_helpers::test_event("e2", "bob", 23194, vec![], 0);
-        assert!(send_targets(&registry.match_event(&bob).await).is_empty());
+        assert_eq!(send_targets(&registry.match_event(&bob).await), []);
     });
 }
 
@@ -2962,7 +2962,7 @@ fn test_prune_orphaned_connections_is_bounded_and_resumes() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
         let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        let total = ORPHAN_SWEEP_LIMIT as u32 + 2;
+        let total = u32::try_from(ORPHAN_SWEEP_LIMIT).unwrap() + 2;
         for id in 0..total {
             registry
                 .subscribe(id, "s".into(), vec![authors_filter(&format!("pk{id}"))])
@@ -3234,8 +3234,7 @@ fn test_subscription_state_size_cap_boundary() {
         // well over it, which bounds the search.
         let mut authors = 900;
         while authors < 1_100
-            && size("", &hex_authors((0..authors + 1).map(|i| format!("c{i}"))))
-                < MAX_CONN_STATE_BYTES
+            && size("", &hex_authors((0..=authors).map(|i| format!("c{i}")))) < MAX_CONN_STATE_BYTES
         {
             authors += 1;
         }
@@ -3439,4 +3438,20 @@ fn test_info_cache_cap_zero_or_reached_evicts_nothing() {
         }
         set_test_time(1_700_000_000);
     });
+}
+
+/// A stored id past `u32::MAX` is dropped rather than truncated: `2^32 + 1`
+/// truncated is `1`, which would route events to an unrelated connection.
+#[test]
+fn test_parse_conn_ids_drops_ids_that_do_not_fit_u32() {
+    let past_max = u64::from(u32::MAX) + 2;
+    assert_eq!(
+        parse_conn_ids(&serde_json::json!([7, past_max, u32::MAX])),
+        vec![7, u32::MAX]
+    );
+    assert_eq!(
+        parse_conn_ids(&serde_json::json!(past_max)),
+        Vec::<u32>::new()
+    );
+    assert_eq!(parse_conn_ids(&serde_json::json!(3)), vec![3]);
 }

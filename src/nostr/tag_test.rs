@@ -217,7 +217,7 @@ fn test_tag_kind_value_ignores_non_k_tags() {
 fn test_tags_serialize_back_unchanged() {
     for json in [
         serde_json::json!(["expiration", 1_700_000_000u64]),
-        serde_json::json!(["expiration", "1700000000"]),
+        serde_json::json!(["expiration", "1_700_000_000"]),
         serde_json::json!(["expiration", "not-a-number"]),
         serde_json::json!(["expiration"]),
         serde_json::json!(["encryption", "nip44_v2", "extra"]),

@@ -35,6 +35,9 @@ const ATTACHMENT_REFRESH_SECONDS: u64 = 30;
 /// attempt into a fan-out of reads.
 const MAX_EVICTION_CHECKS: usize = 3;
 
+/// Largest text frame the relay reads; a larger one gets a `NOTICE`.
+const MAX_FRAME_BYTES: usize = 128 * 1024;
+
 pub struct CloudflareStorage {
     storage: worker::Storage,
 }
@@ -218,7 +221,7 @@ impl DurableObject for CloudflareTransport {
             return Ok(());
         }
         if let WebSocketIncomingMessage::String(text) = message {
-            if text.len() > 131072 {
+            if text.len() > MAX_FRAME_BYTES {
                 log_warn!("message too large: {} bytes", text.len());
                 let _ = websocket.send_with_str(
                     crate::nostr::RelayMessage::Notice("message too large".into()).to_json(),
@@ -241,40 +244,8 @@ impl DurableObject for CloudflareTransport {
 
             let responses = match parsed {
                 Ok(crate::nostr::ClientMessage::Event(event)) => {
-                    log_info!(
-                        "← conn={} RECV EVENT kind={} pk={} id={}",
-                        connection_id,
-                        event.kind,
-                        short(&event.pubkey, 8),
-                        short(&event.id, 8)
-                    );
-
-                    match engine.validate_event(&event) {
-                        Ok(()) => {
-                            log_debug!(
-                                "✓ EVENT accepted kind={} pk={} id={}",
-                                event.kind,
-                                short(&event.pubkey, 8),
-                                short(&event.id, 8)
-                            );
-                            let ok_msg = crate::nostr::RelayMessage::Ok(
-                                event.id.clone(),
-                                true,
-                                String::new(),
-                            );
-                            log_info!("→ conn={} SEND {}", connection_id, ok_msg.log_summary());
-                            let _ = websocket.send_with_str(ok_msg.to_json());
-                            engine.route_verified_event(connection_id, event).await
-                        }
-                        Err((event_id, error_msg)) => {
-                            log_warn!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error_msg);
-                            let fail_msg =
-                                crate::nostr::RelayMessage::Ok(event_id, false, error_msg);
-                            log_info!("→ conn={} SEND {}", connection_id, fail_msg.log_summary());
-                            let _ = websocket.send_with_str(fail_msg.to_json());
-                            Vec::new()
-                        }
-                    }
+                    self.handle_event_frame(&websocket, &mut engine, connection_id, event)
+                        .await
                 }
                 Ok(crate::nostr::ClientMessage::Req(sub_id, filters)) => {
                     log_info!(
@@ -451,6 +422,45 @@ impl CloudflareTransport {
         }
     }
 
+    /// Answers an `EVENT` frame with `OK` before routing it, as NIP-01 asks.
+    async fn handle_event_frame(
+        &self,
+        websocket: &WebSocket,
+        engine: &mut NostrEngine<CloudflareStorage>,
+        connection_id: u32,
+        event: crate::nostr::Event,
+    ) -> Vec<EngineResponse> {
+        log_info!(
+            "← conn={} RECV EVENT kind={} pk={} id={}",
+            connection_id,
+            event.kind,
+            short(&event.pubkey, 8),
+            short(&event.id, 8)
+        );
+
+        match engine.validate_event(&event) {
+            Ok(()) => {
+                log_debug!(
+                    "✓ EVENT accepted kind={} pk={} id={}",
+                    event.kind,
+                    short(&event.pubkey, 8),
+                    short(&event.id, 8)
+                );
+                let ok_msg = crate::nostr::RelayMessage::Ok(event.id.clone(), true, String::new());
+                log_info!("→ conn={} SEND {}", connection_id, ok_msg.log_summary());
+                let _ = websocket.send_with_str(ok_msg.to_json());
+                engine.route_verified_event(connection_id, event).await
+            }
+            Err((event_id, error_msg)) => {
+                log_warn!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error_msg);
+                let fail_msg = crate::nostr::RelayMessage::Ok(event_id, false, error_msg);
+                log_info!("→ conn={} SEND {}", connection_id, fail_msg.log_summary());
+                let _ = websocket.send_with_str(fail_msg.to_json());
+                Vec::new()
+            }
+        }
+    }
+
     async fn wake_up_with_handler(
         &self,
         ws: &WebSocket,
@@ -473,9 +483,9 @@ impl CloudflareTransport {
 
     async fn accept_new_connection(&self, identity: ClientIdentity) -> Result<Response> {
         let limits = AdmissionLimits {
-            max_connections: self.config.max_connections,
-            max_per_ip: self.config.max_connections_per_ip,
-            max_per_asn: self.config.max_connections_per_asn,
+            total: self.config.max_connections,
+            per_ip: self.config.max_connections_per_ip,
+            per_asn: self.config.max_connections_per_asn,
         };
         let now = crate::util::now();
         let sockets = self.state.get_websockets();
@@ -493,14 +503,14 @@ impl CloudflareTransport {
             Admission::IpAtCapacity => {
                 log_warn!(
                     "✗ connection rejected: address limit {} reached",
-                    limits.max_per_ip
+                    limits.per_ip
                 );
                 return Response::error("Too Many Requests", 429);
             }
             Admission::AsnAtCapacity => {
                 log_warn!(
                     "✗ connection rejected: network limit {} reached",
-                    limits.max_per_asn
+                    limits.per_asn
                 );
                 return Response::error("Too Many Requests", 429);
             }
@@ -516,7 +526,7 @@ impl CloudflareTransport {
             if !self.reclaim_idle_slot(&existing, now).await? {
                 log_warn!(
                     "✗ connection rejected: max={} connections reached",
-                    limits.max_connections
+                    limits.total
                 );
                 return Response::error("Too Many Requests", 429);
             }
@@ -536,10 +546,10 @@ impl CloudflareTransport {
             let mut connections = self.connections.borrow_mut();
             // Re-read the live count: an await above may have admitted
             // another connection.
-            if connections.len(&self.state) >= limits.max_connections.saturating_add(freed) {
+            if self.state.get_websockets().len() >= limits.total.saturating_add(freed) {
                 log_warn!(
                     "✗ connection rejected: max={} connections reached",
-                    limits.max_connections
+                    limits.total
                 );
                 return Response::error("Too Many Requests", 429);
             }
@@ -553,8 +563,8 @@ impl CloudflareTransport {
             log_info!(
                 "+ conn={} accepted count={}/{}",
                 connection_id,
-                self.connections.borrow().len(&self.state),
-                limits.max_connections
+                self.state.get_websockets().len(),
+                limits.total
             );
 
             self.process_responses(responses, &mut engine).await?;

@@ -25,21 +25,17 @@ thiserror = "2"
 
 [lints.rust]
 unsafe_code = "deny"
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
 
 [lints.clippy]
-# Curated lints promoted to errors by CI's `-D warnings`. Declared here so
-# they apply to every target (lib, tests) locally and in CI instead of
-# living only in the workflow command.
+# Promoted to errors by CI's `-D warnings`. Declared here so they apply to
+# every target (lib, tests) locally and in CI. `priority = -1` lets the single
+# lints below override the group.
+pedantic = { level = "warn", priority = -1 }
+# Not in `pedantic` (nursery), kept on purpose.
 redundant_clone = "warn"
-manual_let_else = "warn"
-map_unwrap_or = "warn"
-missing_errors_doc = "warn"
-doc_markdown = "warn"
-needless_pass_by_value = "warn"
-wildcard_imports = "warn"
-uninlined_format_args = "warn"
 use_self = "warn"
-manual_string_new = "warn"
 
 [profile.release]
 opt-level = "s"

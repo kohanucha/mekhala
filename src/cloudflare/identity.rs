@@ -46,7 +46,7 @@ pub fn from_edge(req: &Request) -> ClientIdentity {
 
     ClientIdentity {
         ip_tag: address.as_deref().map(tag),
-        asn: req.cf().and_then(|cf| cf.asn()),
+        asn: req.cf().and_then(worker::Cf::asn),
     }
 }
 
