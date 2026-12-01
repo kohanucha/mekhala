@@ -227,7 +227,7 @@ fn test_engine_wakeup_logic() {
 #[test]
 fn test_engine_uses_clock_for_event_verification() {
     futures::executor::block_on(async {
-        let now = 1700000000u64;
+        let now = 1_700_000_000_u64;
         set_test_time(now);
         let mut engine = new_test_engine();
         engine.on_connect(1).await;
@@ -598,7 +598,7 @@ fn test_handle_close_removes_subscription() {
         let msg = ClientMessage::Close("sub1".into());
         let responses = handle_typed(&mut engine, 1, msg).await;
         // Close should not produce any responses
-        assert!(responses.is_empty());
+        assert_eq!(responses, []);
     });
 }
 
@@ -768,7 +768,9 @@ fn test_handle_req_returns_closed_on_storage_failure() {
                     other => panic!("expected CLOSED, got: {other:?}"),
                 }
             }
-            other => panic!("expected EngineResponse::Send, got: {other:?}"),
+            other @ EngineResponse::WakeUp { .. } => {
+                panic!("expected EngineResponse::Send, got: {other:?}")
+            }
         }
     });
 }
@@ -812,7 +814,9 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
                     other => panic!("expected CLOSED, got: {other:?}"),
                 }
             }
-            other => panic!("expected EngineResponse::Send, got: {other:?}"),
+            other @ EngineResponse::WakeUp { .. } => {
+                panic!("expected EngineResponse::Send, got: {other:?}")
+            }
         }
     });
 }
@@ -1325,7 +1329,7 @@ fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
         let msg = ClientMessage::from_json(&req).unwrap();
         let responses = handle_typed(&mut engine, 1, msg).await;
 
-        assert!(replay_events(&responses).is_empty());
+        assert_eq!(replay_events(&responses), []);
         assert!(responses.iter().any(|r| matches!(
             r,
             EngineResponse::Send {
@@ -1336,7 +1340,7 @@ fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
 
         // The same event still reaches a subscriber that names the author.
         let req = format!(
-            r##"["REQ","author",{{"kinds":[13194],"authors":["{}"]}}]"##,
+            r#"["REQ","author",{{"kinds":[13194],"authors":["{}"]}}]"#,
             hex_key("wallet")
         );
         let msg = ClientMessage::from_json(&req).unwrap();
@@ -1878,7 +1882,7 @@ fn test_forged_info_event_is_refused_and_not_cached() {
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
         engine.on_connect(1).await;
-        let forger = SigningKey::from_slice(&[2u8; 32]).unwrap();
+        let other_key = SigningKey::from_slice(&[2u8; 32]).unwrap();
         let mut forged = signed_event(&wallet_sk(), 13194, vec![], "nip04");
         let (_, id_bytes) = Event::compute_id(
             &forged.pubkey,
@@ -1888,7 +1892,7 @@ fn test_forged_info_event_is_refused_and_not_cached() {
             &forged.content,
         )
         .unwrap();
-        forged.sig = hex::encode(forger.sign_prehash(&id_bytes).unwrap().to_bytes());
+        forged.sig = hex::encode(other_key.sign_prehash(&id_bytes).unwrap().to_bytes());
 
         let responses = handle_typed(&mut engine, 1, ClientMessage::Event(forged)).await;
 

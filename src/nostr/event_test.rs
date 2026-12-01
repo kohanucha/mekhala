@@ -78,13 +78,13 @@ fn test_verify_invalid_kind() {
     let event = Event {
         id: "id1".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 1,
         tags: vec![],
         content: String::new(),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Err(RelayError::InvalidKind));
 }
 
@@ -94,13 +94,13 @@ fn test_verify_content_too_large() {
     let event = Event {
         id: "id1".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 13194,
         tags: vec![],
         content: "a".repeat(limits.max_content_length + 1),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &limits);
+    let result = event.verify(1_700_000_000, &limits);
     match result {
         Err(RelayError::LimitExceeded(msg)) => assert!(msg.contains("content too large")),
         _ => panic!("expected LimitExceeded, got {result:?}"),
@@ -115,7 +115,7 @@ fn test_verify_default_limit_accepts_max_nip44_payload() {
     let event = Event {
         id: "id1".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23194,
         tags: vec![],
         content: "a".repeat(87_472),
@@ -123,7 +123,7 @@ fn test_verify_default_limit_accepts_max_nip44_payload() {
     };
     assert!(
         !matches!(
-            event.verify(1700000000, &limits),
+            event.verify(1_700_000_000, &limits),
             Err(RelayError::LimitExceeded(_))
         ),
         "the default limit must accept the largest NIP-44 payload"
@@ -135,13 +135,13 @@ fn test_verify_kind_23196_missing_p_tag() {
     let event = Event {
         id: "id1".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23196,
         tags: vec![],
         content: String::new(),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Err(RelayError::MissingTag("p".into())));
 }
 
@@ -150,13 +150,13 @@ fn test_verify_kind_23197_missing_p_tag() {
     let event = Event {
         id: "id2".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23197,
         tags: vec![Tag::E("eid1".into(), vec![])],
         content: String::new(),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Err(RelayError::MissingTag("p".into())));
 }
 
@@ -165,13 +165,13 @@ fn test_verify_kind_23195_missing_p_tag() {
     let event = Event {
         id: "id3".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23195,
         tags: vec![Tag::E("eid1".into(), vec![])],
         content: String::new(),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Err(RelayError::MissingTag("p".into())));
 }
 
@@ -180,13 +180,13 @@ fn test_verify_kind_23195_missing_e_tag() {
     let event = Event {
         id: "id4".into(),
         pubkey: "pk1".into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23195,
         tags: vec![Tag::P(String::from("pk2"), vec![])],
         content: String::new(),
         sig: "sig".into(),
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Err(RelayError::MissingTag("e".into())));
 }
 
@@ -211,19 +211,19 @@ fn test_verify_valid_signature() {
     let sk = SigningKey::from_slice(&sk_arr).unwrap();
 
     let tags = vec![Tag::P("cd".repeat(32), vec![])];
-    let (id, id_bytes) = Event::compute_id(pk_hex, 1700000000, 23194, &tags, "test").unwrap();
+    let (id, id_bytes) = Event::compute_id(pk_hex, 1_700_000_000, 23194, &tags, "test").unwrap();
     let sig = hex::encode(sk.sign_prehash(&id_bytes).unwrap().to_bytes());
 
     let event = Event {
         id,
         pubkey: pk_hex.into(),
-        created_at: 1700000000,
+        created_at: 1_700_000_000,
         kind: 23194,
         tags,
         content: "test".into(),
         sig,
     };
-    let result = event.verify(1700000000, &Limits::default());
+    let result = event.verify(1_700_000_000, &Limits::default());
     assert_eq!(result, Ok(()));
 }
 
@@ -264,7 +264,7 @@ fn test_verify_pubkey_not_hex() {
         sig: "00".repeat(64),
     };
     match event.verify(1_700_000_000, &Limits::default()) {
-        Err(RelayError::MalformedHex(msg)) => assert!(!msg.is_empty()),
+        Err(RelayError::MalformedHex(msg)) => assert_ne!(msg, ""),
         other => panic!("expected MalformedHex, got {other:?}"),
     }
 }
@@ -283,7 +283,7 @@ fn test_verify_sig_not_hex() {
         sig: "zz".into(),
     };
     match event.verify(1_700_000_000, &Limits::default()) {
-        Err(RelayError::MalformedHex(msg)) => assert!(!msg.is_empty()),
+        Err(RelayError::MalformedHex(msg)) => assert_ne!(msg, ""),
         other => panic!("expected MalformedHex, got {other:?}"),
     }
 }

@@ -315,7 +315,7 @@ impl WalletIndex {
     }
 
     fn sub_count(&self, conn_id: u32) -> usize {
-        self.reverse_index.get(&conn_id).map_or(0, |m| m.len())
+        self.reverse_index.get(&conn_id).map_or(0, HashMap::len)
     }
 
     fn has_subscription(&self, conn_id: u32, sub_id: &str) -> bool {
@@ -1311,14 +1311,19 @@ fn replaces(new: &Event, old: &Event) -> bool {
 }
 
 /// Decodes a persisted connection list. Accepts both an array and a single
-/// number for state written by older versions.
+/// number for state written by older versions. An id that does not fit `u32`
+/// is dropped: truncating it would name another connection.
 fn parse_conn_ids(value: &Value) -> Vec<u32> {
     match value {
         Value::Array(arr) => arr
             .iter()
-            .filter_map(|v| v.as_u64().map(|x| x as u32))
+            .filter_map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()))
             .collect(),
-        Value::Number(n) => n.as_u64().map(|x| vec![x as u32]).unwrap_or_default(),
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|x| u32::try_from(x).ok())
+            .map(|x| vec![x])
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }

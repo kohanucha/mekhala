@@ -21,11 +21,11 @@ pub fn hex_key(label: &str) -> String {
 // ── Clock seam ──
 
 thread_local! {
-    pub static TEST_TIME: Cell<u64> = const { Cell::new(1700000000) };
+    pub static TEST_TIME: Cell<u64> = const { Cell::new(1_700_000_000) };
 }
 
 pub fn test_now() -> u64 {
-    TEST_TIME.with(|t| t.get())
+    TEST_TIME.with(Cell::get)
 }
 
 pub fn set_test_time(t: u64) {

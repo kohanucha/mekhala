@@ -48,7 +48,7 @@ fn test_relay_message_event_serialization() {
     let event = crate::nostr::Event {
         id: "test_id".into(),
         pubkey: "test_pubkey".into(),
-        created_at: 1234567890,
+        created_at: 1_234_567_890,
         kind: 1,
         tags: vec![],
         content: "test content".into(),
@@ -64,7 +64,7 @@ fn test_event_log_summary_leaves_out_the_payload() {
     let event = crate::nostr::Event {
         id: "1a2b3c4d".repeat(8),
         pubkey: "f".repeat(64),
-        created_at: 1234567890,
+        created_at: 1_234_567_890,
         kind: 23195,
         tags: vec![],
         content: "ciphertext".into(),
@@ -172,7 +172,7 @@ fn test_partial_client_message_event_without_string_id() {
 
 #[test]
 fn test_client_message_non_string_type() {
-    assert!(ClientMessage::from_json(r#"[42]"#).is_err());
+    assert!(ClientMessage::from_json("[42]").is_err());
 }
 
 #[test]

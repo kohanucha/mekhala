@@ -9,11 +9,11 @@ fn attachment(id: u32, ip_tag: Option<&str>, asn: Option<u32>) -> Attachment {
     }
 }
 
-fn limits(max_connections: usize, max_per_ip: usize, max_per_asn: usize) -> AdmissionLimits {
+fn limits(total: usize, per_ip: usize, per_asn: usize) -> AdmissionLimits {
     AdmissionLimits {
-        max_connections,
-        max_per_ip,
-        max_per_asn,
+        total,
+        per_ip,
+        per_asn,
     }
 }
 

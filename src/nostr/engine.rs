@@ -159,10 +159,21 @@ impl<S: Storage> NostrEngine<S> {
         let e_tag_ids: Vec<String> = event
             .tags
             .iter()
-            .filter_map(|t| t.event_id().map(|s| s.to_string()))
+            .filter_map(|t| t.event_id().map(ToString::to_string))
             .collect();
 
-        if !e_tag_ids.is_empty() {
+        if e_tag_ids.is_empty() {
+            let k_tags: Vec<u64> = event
+                .tags
+                .iter()
+                .filter_map(super::Tag::kind_value)
+                .collect();
+
+            if k_tags.is_empty() || k_tags.contains(&13194) {
+                log_info!("info deleted for author: pk={}", short(author, 8));
+                self.registry.delete_info(author).await;
+            }
+        } else {
             for event_id in &e_tag_ids {
                 if self.registry.delete_info_by_event(event_id, author).await {
                     log_info!(
@@ -171,13 +182,6 @@ impl<S: Storage> NostrEngine<S> {
                         short(event_id, 8)
                     );
                 }
-            }
-        } else {
-            let k_tags: Vec<u64> = event.tags.iter().filter_map(|t| t.kind_value()).collect();
-
-            if k_tags.is_empty() || k_tags.contains(&13194) {
-                log_info!("info deleted for author: pk={}", short(author, 8));
-                self.registry.delete_info(author).await;
             }
         }
     }

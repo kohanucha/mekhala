@@ -84,8 +84,8 @@ impl Event {
         // Enforce tags for specific NWC kinds
         match self.kind {
             23195 => {
-                let has_p = self.tags.iter().any(|t| t.is_p());
-                let has_e = self.tags.iter().any(|t| t.is_e());
+                let has_p = self.tags.iter().any(Tag::is_p);
+                let has_e = self.tags.iter().any(Tag::is_e);
                 if !has_p {
                     return Err(RelayError::MissingTag("p".into()));
                 }
@@ -95,7 +95,7 @@ impl Event {
             }
             // A request names its wallet; without `p` it reaches no one.
             23194 | 23196 | 23197 => {
-                let has_p = self.tags.iter().any(|t| t.is_p());
+                let has_p = self.tags.iter().any(Tag::is_p);
                 if !has_p {
                     return Err(RelayError::MissingTag("p".into()));
                 }

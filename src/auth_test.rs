@@ -1,12 +1,8 @@
 use super::*;
 
-fn secret(value: &str) -> Option<String> {
-    Some(value.to_string())
-}
-
 #[test]
 fn test_private_mode_requires_the_exact_secret() {
-    let policy = AccessPolicy::new(secret("Secret123"));
+    let policy = AccessPolicy::new(Some("Secret123".into()));
     assert!(!policy.is_public());
     assert_eq!(policy.check_access("Secret123"), Ok(()));
     for wrong in ["", "secret123", "SECRET123", "Secret1234", "Secret12"] {
@@ -22,7 +18,7 @@ fn test_private_mode_requires_the_exact_secret() {
 /// only the empty path.
 #[test]
 fn test_no_secret_runs_a_public_relay() {
-    for configured in [None, secret("")] {
+    for configured in [None, Some(String::new())] {
         let policy = AccessPolicy::new(configured.clone());
         assert!(policy.is_public(), "{configured:?}");
         for provided in ["", "anything"] {

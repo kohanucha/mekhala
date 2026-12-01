@@ -54,11 +54,11 @@ pub fn attachment_of(ws: &WebSocket) -> Option<Attachment> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionLimits {
     /// Total accepted connections.
-    pub max_connections: usize,
+    pub total: usize,
     /// Connections sharing one address tag.
-    pub max_per_ip: usize,
+    pub per_ip: usize,
     /// Connections sharing one autonomous system.
-    pub max_per_asn: usize,
+    pub per_asn: usize,
 }
 
 /// Verdict on a candidate connection.
@@ -82,31 +82,31 @@ pub fn admit(
     candidate: &Attachment,
     limits: &AdmissionLimits,
 ) -> Admission {
-    if limits.max_per_ip > 0 {
+    if limits.per_ip > 0 {
         if let Some(tag) = candidate.ip_tag.as_deref() {
             let used = existing
                 .iter()
                 .filter(|other| other.ip_tag.as_deref() == Some(tag))
                 .count();
-            if used >= limits.max_per_ip {
+            if used >= limits.per_ip {
                 return Admission::IpAtCapacity;
             }
         }
     }
 
-    if limits.max_per_asn > 0 {
+    if limits.per_asn > 0 {
         if let Some(asn) = candidate.asn {
             let used = existing
                 .iter()
                 .filter(|other| other.asn == Some(asn))
                 .count();
-            if used >= limits.max_per_asn {
+            if used >= limits.per_asn {
                 return Admission::AsnAtCapacity;
             }
         }
     }
 
-    if total >= limits.max_connections {
+    if total >= limits.total {
         return Admission::Full;
     }
 
@@ -197,10 +197,6 @@ impl ConnectionRegistry {
         }
 
         self.connections.get(&id).cloned()
-    }
-
-    pub fn len(&self, state: &State) -> usize {
-        state.get_websockets().len()
     }
 
     pub fn send(&self, id: u32, message: &str) -> bool {
