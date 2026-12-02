@@ -12,7 +12,6 @@ use crate::log_warn;
 use crate::nostr::engine::{EngineResponse, NostrEngine};
 use crate::nostr::wallet_registry::Storage;
 use crate::nostr::Limits;
-use crate::util::{short, LOG_TEXT_BYTES};
 use futures::lock::Mutex;
 use js_sys::{Object, Reflect};
 use serde::Serialize;
@@ -235,8 +234,6 @@ impl DurableObject for CloudflareTransport {
                 return Ok(());
             }
 
-            let parsed = crate::nostr::ClientMessage::from_json(&text);
-
             let mut engine = self.engine.lock().await;
             let Some(connection_id) = self.wake_up_with_handler(&websocket, &mut engine).await
             else {
@@ -248,45 +245,7 @@ impl DurableObject for CloudflareTransport {
                 return Ok(());
             };
 
-            let responses = match parsed {
-                Ok(crate::nostr::ClientMessage::Event(event)) => {
-                    self.handle_event_frame(&websocket, &mut engine, connection_id, event)
-                        .await
-                }
-                Ok(crate::nostr::ClientMessage::Req(sub_id, filters)) => {
-                    log_info!(
-                        "← conn={} RECV REQ sub={} filters={}",
-                        connection_id,
-                        short(&sub_id, 16),
-                        filters.len()
-                    );
-                    engine.handle_req(connection_id, sub_id, filters).await
-                }
-                Ok(crate::nostr::ClientMessage::Close(sub_id)) => {
-                    log_info!(
-                        "← conn={} RECV CLOSE sub={}",
-                        connection_id,
-                        short(&sub_id, 16)
-                    );
-                    engine.process_close(connection_id, sub_id).await
-                }
-                Err(e) => {
-                    log_error!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
-                    if let Some(crate::nostr::nip_01::PartialClientMessage::Event(id)) =
-                        crate::nostr::nip_01::PartialClientMessage::from_json(&text)
-                    {
-                        vec![crate::nostr::engine::EngineResponse::send(
-                            connection_id,
-                            crate::nostr::RelayMessage::Ok(id, false, format!("parse failed: {e}")),
-                        )]
-                    } else {
-                        vec![crate::nostr::engine::EngineResponse::send(
-                            connection_id,
-                            crate::nostr::RelayMessage::Notice(format!("parse failed: {e}")),
-                        )]
-                    }
-                }
-            };
+            let responses = engine.handle_frame(connection_id, &text).await;
             self.process_responses(responses, &mut engine).await?;
 
             Ok(())
@@ -428,45 +387,6 @@ impl CloudflareTransport {
         }
     }
 
-    /// Answers an `EVENT` frame with `OK` before routing it, as NIP-01 asks.
-    async fn handle_event_frame(
-        &self,
-        websocket: &WebSocket,
-        engine: &mut NostrEngine<CloudflareStorage>,
-        connection_id: u32,
-        event: crate::nostr::Event,
-    ) -> Vec<EngineResponse> {
-        log_info!(
-            "← conn={} RECV EVENT kind={} pk={} id={}",
-            connection_id,
-            event.kind,
-            short(&event.pubkey, 8),
-            short(&event.id, 8)
-        );
-
-        match engine.validate_event(&event) {
-            Ok(()) => {
-                log_debug!(
-                    "✓ EVENT accepted kind={} pk={} id={}",
-                    event.kind,
-                    short(&event.pubkey, 8),
-                    short(&event.id, 8)
-                );
-                let ok_msg = crate::nostr::RelayMessage::Ok(event.id.clone(), true, String::new());
-                log_info!("→ conn={} SEND {}", connection_id, ok_msg.log_summary());
-                let _ = websocket.send_with_str(ok_msg.to_json());
-                engine.route_verified_event(connection_id, event).await
-            }
-            Err((event_id, error_msg)) => {
-                log_warn!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error_msg);
-                let fail_msg = crate::nostr::RelayMessage::Ok(event_id, false, error_msg);
-                log_info!("→ conn={} SEND {}", connection_id, fail_msg.log_summary());
-                let _ = websocket.send_with_str(fail_msg.to_json());
-                Vec::new()
-            }
-        }
-    }
-
     async fn wake_up_with_handler(
         &self,
         ws: &WebSocket,
@@ -565,19 +485,12 @@ impl CloudflareTransport {
             connections.accept_and_register(&self.state, &attachment, &server);
         }
 
-        {
-            let mut engine = self.engine.lock().await;
-            let responses = engine.on_connect(connection_id).await;
-
-            log_info!(
-                "+ conn={} accepted count={}/{}",
-                connection_id,
-                self.state.get_websockets().len(),
-                limits.total
-            );
-
-            self.process_responses(responses, &mut engine).await?;
-        }
+        log_info!(
+            "+ conn={} accepted count={}/{}",
+            connection_id,
+            self.state.get_websockets().len(),
+            limits.total
+        );
 
         self.arm_sweep().await;
 

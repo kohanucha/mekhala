@@ -4,33 +4,23 @@ use crate::common::test_helpers::{
     hex_key, new_test_engine, set_test_time, test_limits, test_now, MockStorage,
 };
 
-/// Drives the engine the way `CloudflareTransport::websocket_message` does:
-/// an `EVENT` is validated, acknowledged with `OK`, then routed; `REQ` and
-/// `CLOSE` go straight to the engine. Tests use it so they exercise the same
-/// path as production.
+/// Sends `message` to the engine as the JSON text frame a client would, so
+/// tests take the same path as `CloudflareTransport::websocket_message`.
 async fn handle_typed(
     engine: &mut NostrEngine<MockStorage>,
     id: u32,
     message: ClientMessage,
 ) -> Vec<EngineResponse> {
-    match message {
-        ClientMessage::Event(event) => match engine.validate_event(&event) {
-            Ok(()) => {
-                let mut responses = vec![EngineResponse::send(
-                    id,
-                    RelayMessage::Ok(event.id.clone(), true, String::new()),
-                )];
-                responses.extend(engine.route_verified_event(id, event).await);
-                responses
-            }
-            Err((event_id, error)) => vec![EngineResponse::send(
-                id,
-                RelayMessage::Ok(event_id, false, error),
-            )],
-        },
-        ClientMessage::Req(sub_id, filters) => engine.handle_req(id, sub_id, filters).await,
-        ClientMessage::Close(sub_id) => engine.process_close(id, sub_id).await,
-    }
+    let frame = match message {
+        ClientMessage::Event(event) => serde_json::json!(["EVENT", event]),
+        ClientMessage::Req(sub_id, filters) => {
+            let mut frame = vec![serde_json::json!("REQ"), serde_json::json!(sub_id)];
+            frame.extend(filters.iter().map(|f| serde_json::json!(f)));
+            serde_json::Value::Array(frame)
+        }
+        ClientMessage::Close(sub_id) => serde_json::json!(["CLOSE", sub_id]),
+    };
+    engine.handle_frame(id, &frame.to_string()).await
 }
 
 /// Acknowledges and routes `event` without verifying it, for tests that only
@@ -44,7 +34,7 @@ async fn route_verified(
         id,
         RelayMessage::Ok(event.id.clone(), true, String::new()),
     )];
-    responses.extend(engine.route_verified_event(id, event).await);
+    responses.extend(engine.route_verified_event(event).await);
     responses
 }
 
@@ -57,7 +47,6 @@ async fn has_info(engine: &mut NostrEngine<MockStorage>, pubkey: &str) -> bool {
 fn test_engine_req_storage() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let req = format!(
             r#"["REQ", "sub1", {{"kinds": [23194], "authors": ["{}"]}}]"#,
@@ -80,7 +69,6 @@ fn test_engine_req_storage() {
 fn test_engine_info_event_routing() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let event = Event {
             id: "id1".into(),
@@ -110,7 +98,6 @@ fn test_get_wallet_info_none() {
 fn test_virtual_connection_lifecycle() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let id = 100;
         let _ = engine
@@ -230,7 +217,6 @@ fn test_engine_uses_clock_for_event_verification() {
         let now = 1_700_000_000_u64;
         set_test_time(now);
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let event_json = serde_json::json!(["EVENT", {
             "id": "fake_id",
@@ -307,7 +293,6 @@ fn test_engine_uses_clock_for_event_verification() {
 fn test_kind_5_deletion_with_e_tag() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         // Publish info event for alice
         let info_event = Event {
@@ -343,7 +328,6 @@ fn test_kind_5_deletion_with_e_tag() {
 fn test_kind_5_deletion_unauthorized() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         // Publish info event for alice
         let info_event = Event {
@@ -387,7 +371,6 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
             fail_put_batch: false,
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
@@ -405,7 +388,6 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
         *restarted_storage.data.lock().unwrap() = snapshot;
         let mut restarted =
             NostrEngine::new_with_storage(restarted_storage, test_limits(), test_now);
-        restarted.on_connect(1).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id.clone(), vec![])], "");
         restarted.process_deletion_event(&deletion).await;
@@ -426,7 +408,6 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
             fail_put_batch: false,
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
@@ -438,7 +419,6 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
         *restarted_storage.data.lock().unwrap() = snapshot;
         let mut restarted =
             NostrEngine::new_with_storage(restarted_storage, test_limits(), test_now);
-        restarted.on_connect(1).await;
 
         // Another author cannot delete an event it did not sign.
         let attacker = Event {
@@ -468,7 +448,6 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
             fail_put_batch: false,
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
@@ -480,7 +459,6 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
         *restarted_storage.data.lock().unwrap() = snapshot;
         let mut restarted =
             NostrEngine::new_with_storage(restarted_storage, test_limits(), test_now);
-        restarted.on_connect(1).await;
 
         // Republish, then delete using the superseded event id.
         set_test_time(test_now() + 1);
@@ -501,7 +479,6 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
 fn test_kind_5_deletion_with_k_tag() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let info_event = Event {
             id: "info1".into(),
@@ -569,7 +546,6 @@ fn test_validate_event_accepts_valid_kind() {
 fn test_route_verified_event_with_info_kind() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         // Subscribe to track info events
         let info_event = Event {
@@ -582,7 +558,7 @@ fn test_route_verified_event_with_info_kind() {
             sig: "sig1".into(),
         };
 
-        let _ = engine.route_verified_event(1, info_event.clone()).await;
+        let _ = engine.route_verified_event(info_event.clone()).await;
         // route_verified_event does NOT send OK (caller's job) — just caches + routes
         // Verify info was cached
         assert!(has_info(&mut engine, "alice").await);
@@ -593,7 +569,6 @@ fn test_route_verified_event_with_info_kind() {
 fn test_handle_close_removes_subscription() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let msg = ClientMessage::Close("sub1".into());
         let responses = handle_typed(&mut engine, 1, msg).await;
@@ -606,7 +581,6 @@ fn test_handle_close_removes_subscription() {
 fn test_on_terminate_removes_state() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let _ = engine
             .process_req(
@@ -652,7 +626,6 @@ fn test_internal_rpc_session_terminate_leaves_no_state() {
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
-        engine.on_connect(42).await;
         let _ = engine
             .handle_req(
                 42,
@@ -687,7 +660,6 @@ fn test_close_prunes_internal_rpc_indexes() {
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
-        engine.on_connect(7).await;
         let _ = engine
             .handle_req(
                 7,
@@ -715,7 +687,6 @@ fn test_close_prunes_internal_rpc_indexes() {
 fn test_req_filter_too_broad() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let msg = ClientMessage::Req("sub1".into(), vec![Filter::default()]);
         let responses = handle_typed(&mut engine, 1, msg).await;
@@ -739,7 +710,6 @@ fn test_handle_req_returns_closed_on_storage_failure() {
             fail_put_batch: true,
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let responses = engine
             .handle_req(
@@ -785,7 +755,6 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
             fail_put_batch: true,
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let responses = engine
             .handle_req(
@@ -825,7 +794,6 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
 fn test_kind_5_deletion_no_tags() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let info_event = Event {
             id: "info1".into(),
@@ -877,7 +845,6 @@ fn test_handle_typed_caches_info_event() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let event = signed_event(
             &wallet_sk(),
@@ -903,7 +870,6 @@ fn test_handle_typed_deletion_removes_cached_info() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
@@ -924,7 +890,6 @@ fn test_handle_typed_blocks_disallowed_kind() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         // A correctly signed kind 1 event is still rejected by the allow list.
         let event = signed_event(&wallet_sk(), 1, vec![], "text");
@@ -949,7 +914,6 @@ fn test_route_verified_event_deletion_removes_cached_info() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
@@ -957,7 +921,7 @@ fn test_route_verified_event_deletion_removes_cached_info() {
         engine.process_info_event(info.clone()).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id, vec![])], "");
-        let responses = engine.route_verified_event(1, deletion).await;
+        let responses = engine.route_verified_event(deletion).await;
 
         assert!(!responses.iter().any(|r| matches!(
             r,
@@ -994,8 +958,6 @@ fn test_route_verified_event_delivers_to_subscriber() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
-        engine.on_connect(2).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
         let responses = handle_typed(
@@ -1021,7 +983,7 @@ fn test_route_verified_event_delivers_to_subscriber() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(1, event).await;
+        let responses = engine.route_verified_event(event).await;
 
         assert!(
             responses.iter().any(|r| matches!(
@@ -1056,7 +1018,7 @@ fn test_route_verified_event_wakes_hibernated_subscriber() {
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
-        let responses = engine.route_verified_event(1, event).await;
+        let responses = engine.route_verified_event(event).await;
 
         assert!(responses
             .iter()
@@ -1170,19 +1132,18 @@ fn test_process_req_limit_stops_after_cached_info() {
 }
 
 #[test]
-fn test_engine_add_connection_and_load() {
+fn test_engine_subscribe_then_load() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        let mut subs = HashMap::new();
-        subs.insert(
-            "sub1".to_string(),
-            vec![Filter {
-                authors: Some(vec!["alice".into()]),
-                ..Default::default()
-            }],
-        );
-
-        engine.add_connection(9, subs).await;
+        let filters = vec![Filter {
+            authors: Some(vec!["alice".into()]),
+            ..Default::default()
+        }];
+        engine
+            .registry
+            .subscribe(9, "sub1".into(), filters)
+            .await
+            .unwrap();
         assert!(engine.load(9).await.unwrap());
 
         let responses = route_verified(
@@ -1311,7 +1272,6 @@ fn replay_events(responses: &[EngineResponse]) -> Vec<(String, String)> {
 fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         engine
             .process_info_event(info_event_for(
                 "info1",
@@ -1356,7 +1316,6 @@ fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
 fn test_req_replays_info_once_when_author_and_p_tag_match() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         // Both filter values resolve to the same cached event, so the replay
         // must deduplicate them.
         engine
@@ -1386,7 +1345,6 @@ fn test_e_tag_only_subscription_receives_event() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let request_id = hex_key("req1");
         let req = format!(r##"["REQ","sub-e",{{"kinds":[23195],"#e":["{request_id}"]}}]"##);
@@ -1420,7 +1378,6 @@ fn test_ids_only_subscription_receives_event() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
 
         let event = signed_event(
             &wallet_sk(),
@@ -1453,8 +1410,6 @@ fn test_route_delivers_to_every_subscribed_connection() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
-        engine.on_connect(2).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
         for (conn, sub_id) in [(1u32, "app_a"), (2, "app_b")] {
@@ -1473,7 +1428,7 @@ fn test_route_delivers_to_every_subscribed_connection() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(3, event).await;
+        let responses = engine.route_verified_event(event).await;
 
         let mut recipients: Vec<(u32, String)> = responses
             .iter()
@@ -1499,8 +1454,6 @@ fn test_route_delivers_to_same_sub_id_on_two_connections() {
     futures::executor::block_on(async {
         set_test_time(crate::util::now());
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
-        engine.on_connect(2).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let filter = Filter {
             kinds: Some(vec![23194]),
@@ -1516,7 +1469,7 @@ fn test_route_delivers_to_same_sub_id_on_two_connections() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(3, event).await;
+        let responses = engine.route_verified_event(event).await;
 
         let mut recipients: Vec<u32> = responses
             .iter()
@@ -1539,7 +1492,6 @@ fn test_handle_req_rejects_filter_with_too_many_values() {
         let storage = MockStorage::new();
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let authors: Vec<String> = (0..11).map(|i| format!("author{i}")).collect();
         let responses = engine
@@ -1578,7 +1530,6 @@ fn test_handle_req_rejects_oversized_sub_id() {
         let storage = MockStorage::new();
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
 
         let sub_id = "s".repeat(crate::nostr::limits::MAX_SUB_ID_LENGTH + 1);
         let responses = engine
@@ -1624,7 +1575,6 @@ fn test_handle_req_rejects_routing_key_budget_overrun() {
             ..test_limits()
         };
         let mut engine = NostrEngine::new_with_storage(storage, limits, test_now);
-        engine.on_connect(1).await;
 
         // 4 authors + 4 `#p` values = 8 routing keys, all inside the
         // per-field cap but over the connection budget.
@@ -1666,7 +1616,6 @@ fn test_handle_req_rejects_routing_key_budget_overrun() {
 fn test_engine_has_subscriptions_tracks_req_and_close() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         assert!(!engine.has_subscriptions(1).await);
 
         let req = format!(
@@ -1693,7 +1642,6 @@ fn test_engine_prune_info_cache_removes_expired_events() {
             ..test_limits()
         };
         let mut engine = NostrEngine::new_with_storage(MockStorage::new(), limits, test_now);
-        engine.on_connect(1).await;
 
         engine
             .process_info_event(Event {
@@ -1755,7 +1703,6 @@ fn test_engine_prune_orphaned_connections_reports_the_count() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let filter = Filter {
             kinds: Some(vec![23194]),
             authors: Some(vec![hex_key("alice")]),
@@ -1793,7 +1740,6 @@ fn test_req_over_the_filter_limit_is_closed_and_writes_nothing() {
         let storage = MockStorage::new();
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
         let max = test_limits().max_filters_per_req;
 
         let filters = (0..=max).map(|i| author_filter(&format!("w{i}"))).collect();
@@ -1825,7 +1771,6 @@ fn test_req_with_a_non_hex_filter_value_is_closed_and_writes_nothing() {
                 let storage = MockStorage::new();
                 let data = storage.data.clone();
                 let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-                engine.on_connect(1).await;
                 let filter: Filter = serde_json::from_value(serde_json::json!({
                     "kinds": [23194],
                     field: [bad],
@@ -1852,7 +1797,6 @@ fn test_replay_reads_each_wallet_once_however_many_filters_name_it() {
             keys: std::rc::Rc::clone(&keys),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
         let wallet = hex_key("wallet");
         let named_twice = Filter {
             kinds: Some(vec![13194]),
@@ -1881,7 +1825,6 @@ fn test_forged_info_event_is_refused_and_not_cached() {
         let storage = MockStorage::new();
         let data = storage.data.clone();
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-        engine.on_connect(1).await;
         let other_key = SigningKey::from_slice(&[2u8; 32]).unwrap();
         let mut forged = signed_event(&wallet_sk(), 13194, vec![], "nip04");
         let (_, id_bytes) = Event::compute_id(
@@ -1914,7 +1857,6 @@ fn test_info_events_reach_live_subscribers_even_when_not_cached() {
         let now = 1_700_000_000;
         set_test_time(now);
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let req = info_req(
             "info",
@@ -1950,7 +1892,6 @@ fn test_replay_sends_only_cached_info_that_matches_the_filter() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
         handle_typed(&mut engine, 1, ClientMessage::Event(info.clone())).await;
@@ -1979,7 +1920,6 @@ fn test_deletion_with_e_and_k_tags_deletes_by_id_only() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
         handle_typed(&mut engine, 1, ClientMessage::Event(info)).await;
@@ -2005,7 +1945,6 @@ fn test_deletion_with_e_and_k_tags_deletes_by_id_only() {
 fn test_handle_req_accepts_a_sub_id_of_the_maximum_length() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
-        engine.on_connect(1).await;
         let sub_id = "s".repeat(crate::nostr::limits::MAX_SUB_ID_LENGTH);
         let filter = Filter {
             kinds: Some(vec![23194]),
@@ -2020,5 +1959,114 @@ fn test_handle_req_accepts_a_sub_id_of_the_maximum_length() {
             r,
             EngineResponse::Send { message: RelayMessage::Eose(id), .. } if *id == sub_id
         )));
+    });
+}
+
+// ── frames as the transport hands them over ──
+
+fn notice_of(responses: &[EngineResponse]) -> Option<&str> {
+    match responses {
+        [EngineResponse::Send {
+            message: RelayMessage::Notice(text),
+            ..
+        }] => Some(text),
+        _ => None,
+    }
+}
+
+#[test]
+fn test_frame_that_is_not_json_gets_a_notice() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let responses = engine.handle_frame(1, "not json").await;
+        assert!(
+            notice_of(&responses).is_some_and(|text| text.starts_with("parse failed:")),
+            "{responses:?}"
+        );
+    });
+}
+
+#[test]
+fn test_frame_of_unknown_type_gets_a_notice() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let responses = engine.handle_frame(1, r#"["AUTH","x"]"#).await;
+        assert!(
+            notice_of(&responses).is_some_and(|text| text.starts_with("parse failed:")),
+            "{responses:?}"
+        );
+    });
+}
+
+/// An `EVENT` that does not parse but whose id can be read is answered with
+/// `OK false` for that id, so the client learns which event failed.
+#[test]
+fn test_malformed_event_with_a_readable_id_gets_ok_false() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let responses = engine
+            .handle_frame(1, r#"["EVENT",{"id":"abc","kind":"not a number"}]"#)
+            .await;
+        match responses.as_slice() {
+            [EngineResponse::Send {
+                recipient_id: 1,
+                message: RelayMessage::Ok(id, false, reason),
+            }] => {
+                assert_eq!(id, "abc");
+                assert!(reason.starts_with("parse failed:"), "{reason}");
+            }
+            other => panic!("expected OK false, got {other:?}"),
+        }
+    });
+}
+
+/// The sender's `OK` comes before every response the event causes.
+#[test]
+fn test_ok_comes_before_the_delivered_event() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let event = signed_event(
+            &wallet_sk(),
+            23194,
+            vec![Tag::P(hex_key("wallet"), vec![])],
+            "x",
+        );
+        let req = serde_json::json!(["REQ", "s", {"kinds": [23194], "authors": [event.pubkey]}])
+            .to_string();
+        let subscribed = engine.handle_frame(2, &req).await;
+        assert!(
+            matches!(
+                subscribed.last(),
+                Some(EngineResponse::Send {
+                    message: RelayMessage::Eose(_),
+                    ..
+                })
+            ),
+            "{subscribed:?}"
+        );
+
+        let frame = serde_json::json!(["EVENT", event]).to_string();
+        let responses = engine.handle_frame(1, &frame).await;
+
+        let sends: Vec<(u32, &RelayMessage)> = responses
+            .iter()
+            .filter_map(|r| match r {
+                EngineResponse::Send {
+                    recipient_id,
+                    message,
+                } => Some((*recipient_id, message)),
+                EngineResponse::WakeUp { .. } => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                sends.as_slice(),
+                [
+                    (1, RelayMessage::Ok(_, true, _)),
+                    (2, RelayMessage::Event(..))
+                ]
+            ),
+            "{sends:?}"
+        );
     });
 }
