@@ -41,6 +41,10 @@ connects to the relay as an ordinary NWC client.
   tie) replaces the cached one. Lookup is by author only:
   a `p` tag on an info event is not indexed, so `{kinds:[13194], "#p":[<app>]}`
   replays nothing. The wallet-auth / one-click discovery flow is out of scope.
+- **Pinned info event**: a cached `13194` event whose author a stored
+  subscription waits on (`conn:`), one author per subscription, `#p` before
+  `authors`. Exempt from `INFO_CACHE_MAX_UNPINNED` and from expiry; a kind `5`
+  deletion still removes it (ADR 0003).
 - **Orphaned connection**: stored state (`conn:` and routing memberships) whose
   socket was dropped without a close event, by a deploy, an eviction or a
   crash. Removed on the next event that targets it, or by the alarm.
@@ -71,8 +75,9 @@ Owns the sockets, WebSocket Hibernation and the alarm. It provides
 
 - `ConnectionRegistry` (`src/cloudflare/connection.rs`): sockets, admission
   (per-address, per-ASN and total caps) and the per-connection message budget.
-- The alarm runs the idle sweep, the info cache trim, the retired-key sweep and
-  the orphan sweep.
+- The alarm runs the idle sweep, the orphan sweep, the retired-key sweep and
+  the info cache trim, in that order: an orphan must stop pinning before the
+  trim reads the pins.
 - Calls `NostrEngine` for every frame and carries out its responses: `Send` to
   deliver, `WakeUp` to restore a hibernated subscriber (or remove it when its
   socket is gone).
