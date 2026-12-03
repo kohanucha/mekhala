@@ -14,7 +14,7 @@ import { check } from "../../lib/assert.js";
 import { now } from "../../lib/nostr.js";
 import { until } from "../../lib/poll.js";
 import { PORTS } from "../../lib/ports.js";
-import { publish, query } from "../../lib/ws.js";
+import { publish, query, waitForEose } from "../../lib/ws.js";
 import { withRelay, withStateDir, connect, wait } from "../../lib/relay.js";
 
 /** Publishes a kind 13194 event and resolves once the relay accepted it. */
@@ -37,7 +37,7 @@ export async function testInfoCacheCap() {
   console.log("\n--- Testing the info-cache size cap ---");
 
   await withStateDir("info-cap", async (persistTo) => {
-    const vars = { INFO_CACHE_MAX_EVENTS: 2, INFO_CACHE_TTL_SECONDS: 0 };
+    const vars = { INFO_CACHE_MAX_UNPINNED: 2, INFO_CACHE_TTL_SECONDS: 0 };
 
     await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
@@ -88,7 +88,7 @@ export async function testInfoCacheCapAcrossPages() {
   console.log("\n--- Testing the info-cache cap across storage pages ---");
 
   await withStateDir("info-pages", async (persistTo) => {
-    const vars = { INFO_CACHE_MAX_EVENTS: 200, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
+    const vars = { INFO_CACHE_MAX_UNPINNED: 200, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
 
     await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
@@ -125,7 +125,7 @@ export async function testInfoCacheExpiry() {
     // sweep is enabled; the idle timeout stays generous so the sockets this
     // test holds open are not closed mid-check.
     const vars = {
-      INFO_CACHE_MAX_EVENTS: 0,
+      INFO_CACHE_MAX_UNPINNED: 0,
       INFO_CACHE_TTL_SECONDS: 2,
       CONN_IDLE_TIMEOUT_SECONDS: 120,
       CONN_SWEEP_SECONDS: 1,
@@ -144,6 +144,10 @@ export async function testInfoCacheExpiry() {
       );
       console.log("✅ Fresh info event served.");
 
+      // An open subscription on the author pins its event and keeps it past
+      // the lifetime, so the reader is done with it before it expires.
+      reader.send(JSON.stringify(["CLOSE", "fresh"]));
+
       await wait(4000);
 
       check(
@@ -160,6 +164,54 @@ export async function testInfoCacheExpiry() {
 
       reader.close();
       publisher.close();
+    });
+  });
+}
+
+/// A wallet that keeps a subscription open is pinned: a flood of newer info
+/// events evicts an unpinned wallet of the same age but not the live one.
+/// This is the case the SDK cannot survive, since it reads the info event
+/// before every new client's first request.
+export async function testInfoCachePinsLiveWallet() {
+  console.log("\n--- Testing that a live wallet keeps its info through a flood ---");
+
+  await withStateDir("info-pin", async (persistTo) => {
+    const vars = { INFO_CACHE_MAX_UNPINNED: 10, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
+
+    await withRelay({ port: PORTS.infoCachePin, vars, persistTo }, async ({ wsURL }) => {
+      const liveSk = generateSecretKey();
+      const live = getPublicKey(liveSk);
+      const goneSk = generateSecretKey();
+      const gone = getPublicKey(goneSk);
+
+      // The wallet service waits for requests addressed to it, as Alby Hub does.
+      const wallet = await connect(wsURL);
+      wallet.send(JSON.stringify(["REQ", "nwc", { kinds: [23194], "#p": [live] }]));
+      await waitForEose(wallet, "nwc", 5000);
+
+      const publisher = await connect(wsURL);
+      const base = now() - 1000;
+      await publishInfo(publisher, liveSk, base);
+      await publishInfo(publisher, goneSk, base);
+      for (let i = 0; i < 30; i++) {
+        await publishInfo(publisher, generateSecretKey(), base + 100 + i);
+      }
+      console.log("Published 2 old info events, then 30 newer ones, with a cap of 10.");
+
+      const reader = await connect(wsURL);
+      check(
+        (await fetchInfo(reader, "live", live)).length === 1,
+        "the subscribed wallet's info event must survive the flood",
+      );
+      check(
+        (await fetchInfo(reader, "gone", gone)).length === 0,
+        "an equally old wallet with no subscription should be evicted",
+      );
+      console.log("✅ The live wallet kept its info event; the unpinned one was evicted.");
+
+      reader.close();
+      publisher.close();
+      wallet.close();
     });
   });
 }

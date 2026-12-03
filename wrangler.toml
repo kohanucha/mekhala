@@ -33,7 +33,7 @@ EVENT_MAX_CONTENT_BYTES = "98304"
 EVENT_MAX_TAGS = "10"
 
 # INFO: wallet info event cache
-INFO_CACHE_MAX_EVENTS = "1000"
+INFO_CACHE_MAX_UNPINNED = "1000"
 INFO_CACHE_TTL_SECONDS = "2592000"
 
 [[durable_objects.bindings]]

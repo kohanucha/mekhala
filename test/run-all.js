@@ -80,6 +80,7 @@ const PRIVATE = [
   infoCache.testInfoCacheCap,
   infoCache.testInfoCacheCapAcrossPages,
   infoCache.testInfoCacheExpiry,
+  infoCache.testInfoCachePinsLiveWallet,
 ];
 
 async function runAll() {
