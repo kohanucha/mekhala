@@ -13,36 +13,87 @@ checked. A real info event is a method list and two short tags, well under
 this cap, 1,000 cached events could hold ~128 MB, and the enumeration below
 would exceed the Durable Object's memory on every alarm.
 
-The number of events is bounded by two independent settings:
+Clients need the cache, not only discovery. `@getalby/sdk` (8.x and 9.x)
+asks for the wallet's info event before the first request of every
+`NWCClient` to pick the encryption, and rejects after 10 s with "no info event
+(kind 13194) returned from relay". A missing event therefore breaks every new
+client of that wallet, and Alby Hub publishes its info events only at startup
+and when an app changes, so a Hub that runs for months keeps old ones.
 
-- `INFO_CACHE_MAX_EVENTS` caps how many events are kept. Enforced on publish
-  (`cache_info`) because the publisher decides how many keys exist; one publish
-  over the cap trims back to 90% of it so a burst pays for one enumeration
-  rather than one per publish. Eviction drops the oldest `created_at` first,
-  and takes the `infoid:` mapping with it.
+### Pinned and unpinned events
+
+An info event is **pinned** while a stored subscription waits on its author.
+Each subscription in `conn:<id>` pins at most one author: the first of its
+`#p` values, then of its `authors` values, each in hex order, that has a
+cached event (`subscription_pin` in `src/nostr/wallet_registry.rs`).
+
+- A wallet service subscribes to requests addressed to it
+  (`{kinds:[23194], "#p":[<wallet>]}`); Alby Hub keeps one such subscription
+  per app, each with its own wallet key. That pins every app's info event.
+- A client subscribes to its wallet's notifications
+  (`{kinds:[23197], authors:[<wallet>], "#p":[<client>]}`). Its own key has no
+  info event, so the wallet in `authors` is pinned.
+
+Pins are read from `conn:` rather than from `pk:`: `conn:` holds what each
+connection subscribes to now and survives hibernation, so a wallet whose
+socket sleeps stays pinned. One pin per subscription bounds the pinned events
+by `CONN_MAX_TOTAL × SUB_MAX_PER_CONN` (10,000 with the defaults) with no
+setting of its own; ten `#p` values in one subscription still pin one wallet.
+
+Pinned events are exempt from both bounds below. A kind `5` deletion still
+removes one, since that is the author's own request.
+
+### Bounds on unpinned events
+
+- `INFO_CACHE_MAX_UNPINNED` caps how many unpinned events are kept. Enforced
+  on publish (`cache_info`) because the publisher decides how many keys exist;
+  one publish over the cap trims the unpinned events back to 90% of it, so a
+  burst pays for one enumeration rather than one per publish. Eviction drops
+  the oldest `created_at` first, and takes the `infoid:` mapping with it.
 
   Because the publisher also controls how often that check runs, it may not
   cost a listing per publish: `WalletRegistry` keeps an in-memory `info_count`
-  hint, and only an unknown hint (first publish after a wake) or a hint at the
-  cap triggers the enumeration. The hint is reseeded by every enumeration and
-  moved by every write and delete. A hint that drifts high only forces a
-  redundant listing; one that drifts low would weaken the cap — which is why
-  the alarm reseeds it instead of trusting it forever. A listing that fails on
-  any page changes nothing: no eviction (part of the cache is not the cache)
-  and the hint stays as it was. `Storage::list_page` returns `Err` for that,
-  never an empty page.
-- `INFO_CACHE_TTL_SECONDS` expires events, measured from the event's own
-  `created_at`. Enforced on read (`get_info` treats an expired event as absent
-  and deletes it) and on the Durable Object alarm, so a cache nobody reads
-  still shrinks.
+  hint (every cached event) and `pinned_info_count` (pinned at the last
+  enumeration), and only an unknown hint (first publish after a wake) or a
+  count past `max + pinned` triggers the enumeration. The hint is reseeded by
+  every enumeration and moved by every write and delete. A hint that drifts
+  high only forces a redundant listing; one that drifts low would weaken the
+  cap, which is why the alarm reseeds it instead of trusting it forever.
+- `INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
+  own `created_at`. Enforced on the Durable Object alarm, so a cache nobody
+  reads still shrinks, and on read: `get_info` deletes an expired event whose
+  author was not pinned at the last enumeration. Until one has run since the
+  object woke the pins are unknown, so the event is served and the next
+  trim decides; a live wallet keeps working, at the cost of serving a stale
+  event to a few reads.
 
-Both bounds run through `WalletRegistry::trim_info_cache`, which needs an
-enumeration — `Storage::list_page("info:", ...)` — because the number of cached
-wallets is not tracked anywhere that survives hibernation. It reads 128 entries
-per page and keeps only each event's author, id and `created_at`, so memory is
-one page however large the cache is. The same pass deletes events over the
-size cap that were stored before it existed. `0` disables either bound;
-setting both to `0` removes the enumeration entirely.
+### One enumeration
+
+Both bounds run through `WalletRegistry::trim_info_cache`. It lists `info:`
+128 entries per page, keeping only each event's author, id and `created_at`,
+then lists `conn:` 32 states per page (a state may be 64 KiB) to find the
+pins. The number of cached wallets is not tracked anywhere that survives
+hibernation, so the listing is the only way to size the cache. The same pass
+deletes events over the size cap that were stored before it existed. `0`
+disables either bound; setting both to `0` removes the enumeration entirely,
+and with it the pins, which nothing then needs.
+
+A listing that fails on any page, `info:` or `conn:`, changes nothing: no
+eviction (part of the cache is not the cache, and part of the connections
+could leave a live wallet unpinned) and the hints stay as they were.
+`Storage::list_page` returns `Err` for that, never an empty page.
+
+The alarm runs the orphan sweep before the trim, so a connection dropped
+without a close (a deploy) stops pinning once its state is removed. Until
+then, at most `CONN_ORPHAN_SWEEP_SECONDS`, it still pins; with that sweep off
+(`0`) it pins until an event wakes it, and the Durable Object logs a warning
+at startup.
+
+Cost at the default limits, with every event at the 4 KiB ceiling: 1,000
+unpinned plus 10,000 pinned events is about 44 MiB, and a trim reads 11,000
+`info:` rows (86 pages) plus 100 `conn:` rows. Reaching that needs every
+connection slot (at least 20 addresses across 5 networks) holding 100
+subscriptions; real info events are under 1 KiB.
 
 Kind 13194 is replaceable (NIP-01), so `cache_info` only replaces the cached
 event with a newer one: a later `created_at` wins, and on a tie the lower id.
@@ -53,25 +104,25 @@ cached one is still answered `OK true` and routed to live subscribers, but
 not stored; sending the cached event again costs no write.
 
 Known limitation: a deletion (kind `5`) leaves nothing behind, so the deleted
-info event can be cached again by sending it once more, until it expires by
-`INFO_CACHE_TTL_SECONDS`. A tombstone in `info:<author>` would close that, at
-the cost of a second value shape in every reader of the family and a rule to
+info event can be cached again by sending it once more. It then stays until it
+expires by `INFO_CACHE_TTL_SECONDS`, and never expires while a subscription
+pins its author. A tombstone in `info:<author>` would close that, at the cost of a second value shape in every reader of the family and a rule to
 expire tombstones when both bounds are `0`; it was left out on purpose. A
 wallet's own new info event is unaffected, since it is signed with a later
 `created_at`.
 
 Trade-off: TTL is measured against `created_at`, which the publisher controls.
-A wallet that republishes keeps its entry; one that never republishes
-disappears after 30 days and its discovery `REQ` simply returns nothing, which
+A wallet that republishes or stays subscribed keeps its entry; one that does
+neither disappears after 30 days and its `REQ` simply returns nothing, which
 is the same answer the relay gave before the event was ever published.
 
 Trade-off: eviction drops the oldest `created_at`, and anyone may publish.
-Fresh keys can publish `INFO_CACHE_MAX_EVENTS` info events dated up to 15
-minutes ahead and push every real wallet out of the cache. Only discovery is
-affected: an app that subscribes afterwards finds no info event until the
-wallet publishes again, while NWC requests and responses never go through the
-cache. Bounding who may publish would need per-address counters in storage;
-the message budget and the connection caps are what limit it today.
+Fresh keys can publish `INFO_CACHE_MAX_UNPINNED` info events dated up to 15
+minutes ahead and push every unpinned wallet out of the cache. A wallet with a
+live subscription is pinned and keeps its event; one that is offline loses it
+and is found again when it next publishes, which Alby Hub does at startup.
+Pinning costs whoever wants it a subscription slot, which the connection caps
+and `SUB_MAX_PER_CONN` already bound. See ADR 0003.
 
 `cache_info` writes the new event before it touches anything else: when the
 write fails, memory, the hint and the previous event's `infoid:` mapping stay

@@ -6,6 +6,7 @@ use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_INFO_EVENT_BYTES};
 use crate::nostr::{Event, Filter, Limits, StorageError};
 use crate::util::short;
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -36,6 +37,10 @@ const ORPHAN_SWEEP_KEY: &str = "orphan_sweep_at";
 /// How many `info:` entries one listing reads. Trimming keeps only a summary
 /// of each, so memory stays at one page however large the cache is.
 const INFO_LIST_PAGE_SIZE: usize = 128;
+
+/// How many `conn:` states one pin listing reads. A state may hold up to
+/// [`MAX_CONN_STATE_BYTES`], so a page stays near 2 MiB at most.
+const CONN_LIST_PAGE_SIZE: usize = 32;
 
 /// Persistence boundary of the registry: a key/value store backed by Durable
 /// Object storage in production (see `cloudflare`) and `MockStorage` in
@@ -468,6 +473,12 @@ pub struct WalletRegistry<S: Storage> {
     /// hibernation) costs one enumeration; the sweep reseeds it every
     /// `CONN_SWEEP_SECONDS`.
     info_count: Option<usize>,
+    /// How many of `info_count` were pinned at the last enumeration. They sit
+    /// outside the cap, so a publish trims only past `max + pinned`.
+    pinned_info_count: usize,
+    /// Authors pinned at the last enumeration; `None` until one has run since
+    /// the object woke. Lets a read keep an expired but pinned event.
+    pinned_authors: Option<HashSet<String>>,
 }
 
 /// An action the transport must take after [`WalletRegistry::match_event`].
@@ -494,6 +505,8 @@ impl<S: Storage> WalletRegistry<S> {
             limits,
             clock,
             info_count: None,
+            pinned_info_count: 0,
+            pinned_authors: None,
         }
     }
 
@@ -863,8 +876,9 @@ impl<S: Storage> WalletRegistry<S> {
         // cap is enforced here rather than only on the sweep. The hint keeps
         // the common case (cache not yet full) free of enumeration; an unknown
         // hint enumerates once.
-        let max = self.limits.max_info_events;
-        if max > 0 && self.info_count.is_none_or(|count| count > max) {
+        let max = self.limits.max_unpinned_info_events;
+        let limit = max.saturating_add(self.pinned_info_count);
+        if max > 0 && self.info_count.is_none_or(|count| count > limit) {
             self.trim_info_cache().await;
         }
     }
@@ -889,10 +903,17 @@ impl<S: Storage> WalletRegistry<S> {
     /// in-memory index first, then `info:<pubkey>`; nothing else resolves.
     ///
     /// An expired event is treated as absent and removed: serving it would
-    /// keep advertising a wallet that may no longer exist.
+    /// keep advertising a wallet that may no longer exist. A pinned one is
+    /// served, since a subscription still waits on that wallet. Before the
+    /// first enumeration after a wake the pins are unknown, so the event is
+    /// served and the next trim decides.
     pub async fn get_info(&mut self, pubkey: &str) -> Option<Event> {
         let event = self.load_info(pubkey).await?;
-        if self.is_expired(&event) {
+        let unpinned = self
+            .pinned_authors
+            .as_ref()
+            .is_some_and(|pinned| !pinned.contains(pubkey));
+        if unpinned && self.is_expired(&event) {
             log_debug!(
                 "info expired: pk={} age={}s",
                 short(pubkey, 8),
@@ -905,8 +926,9 @@ impl<S: Storage> WalletRegistry<S> {
         Some(event)
     }
 
-    /// Drops cached info events that are too old or that no longer fit under
-    /// `max_info_events`; returns how many events were removed.
+    /// Drops unpinned cached info events that are too old or that no longer
+    /// fit under `max_unpinned_info_events`; returns how many events were
+    /// removed.
     ///
     /// The idle sweep calls this so the cache self-cleans while the object is
     /// awake, instead of depending on someone reading a stale key.
@@ -915,13 +937,14 @@ impl<S: Storage> WalletRegistry<S> {
     }
 
     /// One pass over the cached info events: drop unreadable values, oversized
-    /// events and expired events, then evict the oldest events beyond the cap.
+    /// events and expired unpinned events, then evict the oldest unpinned
+    /// events beyond the cap. Pinned events are kept whatever their age.
     ///
     /// Eviction frees a tenth of the cap at a time, so a burst of publishes
     /// pays for one enumeration per eviction rather than one per publish.
     async fn trim_info_cache(&mut self) -> usize {
         let ttl = self.limits.info_ttl_seconds;
-        let max = self.limits.max_info_events;
+        let max = self.limits.max_unpinned_info_events;
         if ttl == 0 && max == 0 {
             return 0;
         }
@@ -935,6 +958,17 @@ impl<S: Storage> WalletRegistry<S> {
                 return 0;
             }
         };
+        let pinned = {
+            let authors: HashSet<&str> = cached.events.iter().map(|e| e.pubkey.as_str()).collect();
+            match self.collect_pinned_authors(&authors).await {
+                Ok(pinned) => pinned,
+                Err(e) => {
+                    // Without every connection, a live wallet could look unpinned.
+                    log_error!("info cache: connection listing failed: {}", e);
+                    return 0;
+                }
+            }
+        };
         if !cached.malformed.is_empty() {
             log_warn!(
                 "info cache: dropping {} unreadable entries",
@@ -944,10 +978,13 @@ impl<S: Storage> WalletRegistry<S> {
         }
 
         let now = (self.clock)();
+        let mut pinned_kept = 0usize;
         let mut keep: Vec<InfoSummary> = Vec::new();
         let mut drop: Vec<InfoSummary> = cached.oversized;
         for event in cached.events {
-            if ttl > 0 && now.saturating_sub(event.created_at) > ttl {
+            if pinned.contains(&event.pubkey) {
+                pinned_kept += 1;
+            } else if ttl > 0 && now.saturating_sub(event.created_at) > ttl {
                 drop.push(event);
             } else {
                 keep.push(event);
@@ -965,8 +1002,9 @@ impl<S: Storage> WalletRegistry<S> {
         let removed = drop.len();
         if !drop.is_empty() {
             log_info!(
-                "info cache trimmed: {} removed (max={}, ttl={}s)",
+                "info cache trimmed: {} removed, {} pinned (max={}, ttl={}s)",
                 removed,
+                pinned_kept,
                 max,
                 ttl
             );
@@ -975,8 +1013,42 @@ impl<S: Storage> WalletRegistry<S> {
 
         // The enumeration above is the ground truth: reseed the hint from it
         // *after* pruning, so the evictions are not subtracted twice.
-        self.info_count = Some(keep.len());
+        self.info_count = Some(keep.len().saturating_add(pinned_kept));
+        self.pinned_info_count = pinned_kept;
+        self.pinned_authors = Some(pinned);
         removed
+    }
+
+    /// Authors pinned by every stored connection, one page of `conn:` states
+    /// at a time. Only `cached` authors can be pinned.
+    ///
+    /// `conn:` rather than `pk:`: it holds exactly what each connection
+    /// subscribes to now, and it survives hibernation, so a wallet whose socket
+    /// sleeps stays pinned.
+    async fn collect_pinned_authors(
+        &self,
+        cached: &HashSet<&str>,
+    ) -> Result<HashSet<String>, StorageError> {
+        let mut pinned = HashSet::new();
+        let mut start_after: Option<String> = None;
+        loop {
+            let page = self
+                .storage
+                .list_page("conn:", start_after.as_deref(), CONN_LIST_PAGE_SIZE)
+                .await?;
+            let Some((last_key, _)) = page.last() else {
+                return Ok(pinned);
+            };
+            let next = last_key.clone();
+            let full = page.len() == CONN_LIST_PAGE_SIZE;
+            for (_, value) in &page {
+                pinned.extend(conn_pins(value, cached));
+            }
+            if !full {
+                return Ok(pinned);
+            }
+            start_after = Some(next);
+        }
     }
 
     /// Whether a cached event is past its time to live. `0` disables expiry.
@@ -1204,6 +1276,11 @@ impl<S: Storage> WalletRegistry<S> {
         match stored_event {
             Some(event) => {
                 self.forget_info_events(1);
+                if let Some(pinned) = self.pinned_authors.as_mut() {
+                    if pinned.remove(pubkey) {
+                        self.pinned_info_count = self.pinned_info_count.saturating_sub(1);
+                    }
+                }
                 log_debug!("info deleted: pk={}", short(pubkey, 8));
                 keys.push(format!("infoid:{}", event.id));
             }
@@ -1383,6 +1460,48 @@ impl<S: Storage> WalletRegistry<S> {
 /// The stored form of a connection's subscriptions (`conn:<id>`).
 fn conn_state(subscriptions: &HashMap<String, Vec<Filter>>) -> Value {
     serde_json::json!({ "subscriptions": subscriptions })
+}
+
+/// Authors one stored connection state (`conn:<id>`) pins: one per
+/// subscription. A state that does not parse pins nothing.
+fn conn_pins(value: &Value, cached: &HashSet<&str>) -> Vec<String> {
+    let Some(subscriptions) = value.get("subscriptions") else {
+        return Vec::new();
+    };
+    let Ok(subscriptions) = HashMap::<String, Vec<Filter>>::deserialize(subscriptions) else {
+        return Vec::new();
+    };
+    subscriptions
+        .values()
+        .filter_map(|filters| subscription_pin(filters, cached))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The author a subscription pins: the first `#p` value, then the first
+/// `authors` value, each in hex order, that has a cached info event.
+///
+/// `#p` comes first because a wallet service subscribes to requests
+/// addressed to it, while a client's `#p` names itself and has no info event.
+/// One pin per subscription bounds the pinned events by the subscription
+/// limits, with no setting of its own.
+fn subscription_pin<'a>(filters: &'a [Filter], cached: &HashSet<&str>) -> Option<&'a str> {
+    let mut p_tags: Vec<&str> = filters
+        .iter()
+        .flat_map(|f| f.p_tags.iter().flatten())
+        .map(String::as_str)
+        .collect();
+    p_tags.sort_unstable();
+    let mut authors: Vec<&str> = filters
+        .iter()
+        .flat_map(|f| f.authors.iter().flatten())
+        .map(String::as_str)
+        .collect();
+    authors.sort_unstable();
+    p_tags
+        .into_iter()
+        .chain(authors)
+        .find(|pubkey| cached.contains(pubkey))
 }
 
 /// Whether `new` replaces `old` as a replaceable event (NIP-01): the later

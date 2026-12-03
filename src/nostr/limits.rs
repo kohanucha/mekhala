@@ -38,16 +38,16 @@ pub struct Limits {
     /// (`on_terminate`), so without this bound a few `REQ`s could ask for tens
     /// of thousands.
     pub max_routing_keys_per_connection: usize,
-    /// Maximum number of wallet-service info events kept in the cache
-    /// (`info:` family). Each one also carries an `infoid:` reverse mapping.
-    /// `0` disables the cap.
+    /// Maximum number of unpinned wallet-service info events kept in the
+    /// cache (`info:` family). Each one also carries an `infoid:` reverse
+    /// mapping. `0` disables the cap.
     ///
-    /// The cache exists so hibernated connections can still answer a
-    /// discovery `REQ`; it is not meant to be an archive of every wallet that
-    /// ever published.
-    pub max_info_events: usize,
-    /// How long a cached info event is served before it is treated as absent
-    /// and deleted. `0` disables expiry.
+    /// An event is pinned while a stored subscription waits on its author
+    /// (see `docs/design/info-cache.md`); pinned events are bounded by the
+    /// subscription limits instead, one per subscription.
+    pub max_unpinned_info_events: usize,
+    /// How long an unpinned cached info event is served before it is treated
+    /// as absent and deleted. `0` disables expiry.
     pub info_ttl_seconds: u64,
 }
 
@@ -78,7 +78,7 @@ impl Default for Limits {
             max_filters_per_req: 10,
             max_event_tags: 10,
             max_routing_keys_per_connection: 1_000,
-            max_info_events: 1_000,
+            max_unpinned_info_events: 1_000,
             info_ttl_seconds: 2_592_000,
         }
     }
