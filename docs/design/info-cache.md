@@ -62,9 +62,10 @@ removes one, since that is the author's own request.
 - `INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
   own `created_at`. Enforced on the Durable Object alarm, so a cache nobody
   reads still shrinks, and on read: `get_info` deletes an expired event whose
-  author was not pinned at the last enumeration. Until one has run since the
-  object woke the pins are unknown, so the event is served and the next
-  trim decides; a live wallet keeps working, at the cost of serving a stale
+  author was not pinned at the last enumeration. After a wake, and after a
+  `REQ` that names a pubkey (it may pin one the last trim did not see), the
+  pins are unknown until the next trim, so the event is served and that trim
+  decides; a live wallet keeps working, at the cost of serving a stale
   event to a few reads.
 
 ### One enumeration

@@ -28,7 +28,9 @@ pinned events are exempt from the size cap and from expiry.
 - `INFO_CACHE_MAX_EVENTS` becomes `INFO_CACHE_MAX_UNPINNED` and caps only
   unpinned events. A publish trims when the count passes `max + pinned`.
 - `get_info` deletes an expired event only when its author was unpinned at the
-  last enumeration; before the first one after a wake it serves the event.
+  last enumeration. The pins are unknown after a wake and after a `REQ` that
+  names a pubkey, since it may pin one the last trim did not see; until the
+  next trim the event is served.
 - The alarm runs the orphan sweep before the info trim.
 - A kind 5 deletion still removes a pinned event.
 
@@ -52,7 +54,7 @@ Rejected:
   44 MiB at the 4 KiB ceiling, and each trim lists `conn:` as well as `info:`.
 - `INFO_CACHE_MAX_EVENTS` is no longer read; a deployment that set it in the
   dashboard must rename it.
-- Right after a wake, an expired event of a wallet that is gone may be served
-  until the next trim.
+- Right after a wake or a `REQ` that names a pubkey, an expired event of a
+  wallet that is gone may be served until the next trim.
 - A deleted info event that is sent again stays cached while its author is
   pinned (no tombstone, as before).

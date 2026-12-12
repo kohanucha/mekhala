@@ -570,6 +570,9 @@ impl<S: Storage> WalletRegistry<S> {
         // `REQ` again restores a membership that was lost.
         let mut req_keys: Vec<String> = filter_keys(&filters).into_iter().collect();
         req_keys.sort_unstable();
+        let may_pin = filters
+            .iter()
+            .any(|f| f.p_tags.is_some() || f.authors.is_some());
         self.index.subscribe(conn_id, sub_id.clone(), filters);
         if let Err(e) = self.sync(conn_id, &req_keys).await {
             log_error!(
@@ -595,6 +598,11 @@ impl<S: Storage> WalletRegistry<S> {
         // Only after a successful save, so the old keys still match `conn:`
         // if it fails.
         self.leave_dropped_keys(conn_id, &before, &after).await;
+        // This subscription may pin an author the last trim did not see. Adding
+        // its pubkeys instead would grow the set with every `REQ` until a trim.
+        if may_pin {
+            self.pinned_authors = None;
+        }
         Ok(())
     }
 
@@ -904,8 +912,8 @@ impl<S: Storage> WalletRegistry<S> {
     ///
     /// An expired event is treated as absent and removed: serving it would
     /// keep advertising a wallet that may no longer exist. A pinned one is
-    /// served, since a subscription still waits on that wallet. Before the
-    /// first enumeration after a wake the pins are unknown, so the event is
+    /// served, since a subscription still waits on that wallet. After a wake,
+    /// or a `REQ` that names a pubkey, the pins are unknown, so the event is
     /// served and the next trim decides.
     pub async fn get_info(&mut self, pubkey: &str) -> Option<Event> {
         let event = self.load_info(pubkey).await?;

@@ -3974,6 +3974,59 @@ fn test_expired_info_is_served_and_kept_before_the_pins_are_known() {
 }
 
 #[test]
+fn test_expired_info_of_a_wallet_that_subscribed_after_the_trim_is_kept() {
+    futures::executor::block_on(async {
+        set_test_time(1_000_000);
+        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
+        registry.prune_info_cache().await;
+        assert!(registry.pinned_authors.is_some(), "pins known, none pinned");
+
+        // A wallet reconnects, subscribes, and republishes an old event.
+        subscribe_as_wallet(&mut registry, 7, "nwc", "wallet").await;
+        registry
+            .cache_info(info_at("old-info", "wallet", 900_000))
+            .await;
+
+        assert!(registry.get_info("wallet").await.is_some());
+        assert_eq!(stored_info_authors(&registry.storage), vec!["wallet"]);
+
+        set_test_time(1_700_000_000);
+    });
+}
+
+#[test]
+fn test_subscription_without_pubkeys_keeps_the_pins_known() {
+    futures::executor::block_on(async {
+        set_test_time(1_000_000);
+        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
+        registry
+            .cache_info(info_at("old-info", "gone", 900_000))
+            .await;
+        registry.prune_info_cache().await;
+        registry
+            .cache_info(info_at("old-info-2", "gone", 900_001))
+            .await;
+
+        registry
+            .subscribe(
+                7,
+                "kinds".into(),
+                vec![Filter {
+                    kinds: Some(vec![23194]),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert!(registry.get_info("gone").await.is_none());
+        assert_eq!(stored_info_authors(&registry.storage), Vec::<String>::new());
+
+        set_test_time(1_700_000_000);
+    });
+}
+
+#[test]
 fn test_subscription_pins_the_first_cached_p_tag_then_author() {
     let cached: HashSet<&str> = ["a", "b", "c", "w"].into_iter().collect();
     let filter = |p: &[&str], authors: &[&str]| Filter {
