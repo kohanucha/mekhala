@@ -45,8 +45,8 @@ fn test_now_returns_nonzero() {
 
 #[test]
 fn test_info_logs_switch() {
-    set_info_logs(true);
-    assert!(info_logs());
     set_info_logs(false);
     assert!(!info_logs());
+    set_info_logs(true); // back to the unit test default
+    assert!(info_logs());
 }
