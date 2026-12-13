@@ -1,5 +1,4 @@
-use crate::auth::AuthError;
-use crate::cloudflare::auth;
+use crate::auth::{AccessPolicy, AuthError};
 use crate::cloudflare::config::CloudflareConfig;
 use crate::cloudflare::{apply_security_headers, create_cors_response};
 use worker::{Env, Method, Request, Response, Result, RouteContext, Router};
@@ -39,7 +38,7 @@ fn handle_options() -> Result<Response> {
 
 fn handle_auth(_req: &Request, ctx: &RouteContext<()>) -> Result<Option<Response>> {
     let config = CloudflareConfig::from_env(&ctx.env);
-    let policy = auth::from_config(&config);
+    let policy = AccessPolicy::new(config.relay_secret);
     let provided_secret = ctx.param("secret").map(String::as_str).unwrap_or_default();
 
     match policy.check_access(provided_secret) {

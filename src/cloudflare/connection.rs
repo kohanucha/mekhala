@@ -24,30 +24,9 @@ pub struct Attachment {
     pub last_seen: u64,
 }
 
-impl Attachment {
-    /// Attachment for `id` carrying no identity and no timestamp: the shape
-    /// used before identity and activity tracking existed, when the bare
-    /// connection id was serialized.
-    pub fn legacy(id: u32) -> Self {
-        Self {
-            id,
-            ip_tag: None,
-            asn: None,
-            last_seen: 0,
-        }
-    }
-}
-
-/// Reads a socket's attachment, falling back to the bare connection id that
-/// earlier versions stored.
+/// Reads a socket's attachment.
 pub fn attachment_of(ws: &WebSocket) -> Option<Attachment> {
-    if let Ok(Some(attachment)) = ws.deserialize_attachment::<Attachment>() {
-        return Some(attachment);
-    }
-    ws.deserialize_attachment::<u32>()
-        .ok()
-        .flatten()
-        .map(Attachment::legacy)
+    ws.deserialize_attachment::<Attachment>().ok().flatten()
 }
 
 /// Connection caps for a new connection. A cap of `0` disables that check.

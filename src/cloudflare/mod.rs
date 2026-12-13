@@ -1,6 +1,5 @@
 //! Cloudflare Worker bindings: transport, durable object, KV, routing.
 
-pub mod auth;
 pub mod config;
 pub mod connection;
 pub mod durable_object;

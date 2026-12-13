@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 /// Longest subscription id accepted in a `REQ`. Ids are kept in memory and in
 /// the persisted connection snapshot, so they need a ceiling.
 pub const MAX_SUB_ID_LENGTH: usize = 128;
@@ -17,7 +15,7 @@ pub const MAX_INFO_EVENT_BYTES: usize = 4_096;
 
 /// Relay-enforced ceilings, parsed from environment configuration (see
 /// `CloudflareConfig`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// Maximum serialized `content` length in bytes accepted per event.
     pub max_content_length: usize,
