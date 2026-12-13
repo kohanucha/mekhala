@@ -28,6 +28,7 @@ impl CloudflareConfig {
     pub fn from_env(env: &Env) -> Self {
         let read = |name: &str| env.var(name).ok().map(|v| v.to_string());
         let mut unparsed = Vec::new();
+        crate::util::set_info_logs(is_on(read("LOG_INFO").as_deref()));
         Self {
             max_content_length: parse_var(&read, "EVENT_MAX_CONTENT_BYTES", 98_304, &mut unparsed),
             max_subscriptions_per_connection: parse_var(
@@ -80,6 +81,11 @@ impl CloudflareConfig {
             unparsed,
         }
     }
+}
+
+/// `LOG_INFO=1` or `true` turns info logs on; anything else leaves them off.
+fn is_on(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true"))
 }
 
 /// The number in variable `name`, or `default` when it is unset or empty. A

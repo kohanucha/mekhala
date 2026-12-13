@@ -18,6 +18,7 @@ import * as admission from "./suites/private/admission.test.js";
 import * as authModes from "./suites/private/auth-modes.test.js";
 import * as budget from "./suites/private/budget.test.js";
 import * as infoCache from "./suites/private/info-cache.test.js";
+import * as logging from "./suites/private/logging.test.js";
 import * as persistence from "./suites/private/persistence.test.js";
 import * as sweeps from "./suites/private/sweeps.test.js";
 
@@ -82,6 +83,7 @@ const PRIVATE = [
   infoCache.testInfoCacheCapAcrossPages,
   infoCache.testInfoCacheExpiry,
   infoCache.testInfoCachePinsLiveWallet,
+  logging.testInfoLogsOffByDefault,
 ];
 
 async function runAll() {

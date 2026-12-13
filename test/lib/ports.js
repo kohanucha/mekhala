@@ -19,4 +19,5 @@ export const PORTS = {
   evictionOrder: 8806,
   infoCachePin: 8807,
   alarmWithoutIdleSweep: 8808,
+  logLevel: 8809,
 };

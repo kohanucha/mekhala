@@ -7,6 +7,21 @@
 
 pub mod window;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether `log_info!` and `log_debug!` print. Off unless `LOG_INFO` is set,
+/// so a flood of routine lines cannot use up the daily log quota that the
+/// warnings and errors also need.
+static INFO_LOGS: AtomicBool = AtomicBool::new(false);
+
+pub fn info_logs() -> bool {
+    INFO_LOGS.load(Ordering::Relaxed)
+}
+
+pub fn set_info_logs(on: bool) {
+    INFO_LOGS.store(on, Ordering::Relaxed);
+}
+
 /// Current time as seconds since the Unix epoch.
 pub fn now() -> u64 {
     #[cfg(target_arch = "wasm32")]
@@ -49,20 +64,24 @@ pub fn short(s: &str, len: usize) -> &str {
 #[macro_export]
 macro_rules! log_info {
     ($($arg:tt)*) => {
-        #[cfg(target_arch = "wasm32")]
-        { worker::console_log!($($arg)*); }
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = format_args!($($arg)*); }
+        if $crate::util::info_logs() {
+            #[cfg(target_arch = "wasm32")]
+            { worker::console_log!($($arg)*); }
+            #[cfg(not(target_arch = "wasm32"))]
+            { let _ = format_args!($($arg)*); }
+        }
     };
 }
 
 #[macro_export]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
-        #[cfg(target_arch = "wasm32")]
-        { worker::console_debug!($($arg)*); }
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = format_args!($($arg)*); }
+        if $crate::util::info_logs() {
+            #[cfg(target_arch = "wasm32")]
+            { worker::console_debug!($($arg)*); }
+            #[cfg(not(target_arch = "wasm32"))]
+            { let _ = format_args!($($arg)*); }
+        }
     };
 }
 
