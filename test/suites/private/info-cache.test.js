@@ -127,6 +127,7 @@ export async function testInfoCacheExpiry() {
     const vars = {
       INFO_CACHE_MAX_UNPINNED: 0,
       INFO_CACHE_TTL_SECONDS: 2,
+      INFO_CACHE_SWEEP_SECONDS: 0,
       CONN_IDLE_TIMEOUT_SECONDS: 120,
       CONN_SWEEP_SECONDS: 1,
     };
@@ -165,6 +166,36 @@ export async function testInfoCacheExpiry() {
       reader.close();
       publisher.close();
     });
+  });
+}
+
+/**
+ * The alarm runs every second here, but the trim lists every `info:` and
+ * `conn:` key, so it runs at most once per `INFO_CACHE_SWEEP_SECONDS`: the
+ * first alarm trims, the next ones leave a second expired event alone.
+ */
+export async function testInfoSweepWaitsForItsInterval() {
+  console.log("\n--- Testing that the info trim waits for its interval ---");
+  const vars = {
+    INFO_CACHE_MAX_UNPINNED: 0,
+    INFO_CACHE_TTL_SECONDS: 1,
+    INFO_CACHE_SWEEP_SECONDS: 3600,
+    CONN_IDLE_TIMEOUT_SECONDS: 120,
+    CONN_SWEEP_SECONDS: 1,
+  };
+
+  await withRelay({ port: PORTS.infoSweepInterval, vars }, async ({ wsURL, log }) => {
+    const ws = await connect(wsURL); // arms the alarm
+    const trims = () => log().split("\n").filter((line) => line.includes("info cache trimmed")).length;
+
+    await publishInfo(ws, generateSecretKey(), now() - 60);
+    await until(() => trims() === 1, 10_000, "the first alarm to trim the expired event");
+
+    await publishInfo(ws, generateSecretKey(), now() - 60);
+    await wait(5000); // five more alarms
+    check(trims() === 1, `the trim ran again within its interval (${trims()} trims)`);
+    console.log("✅ The trim ran once; later alarms waited for its interval.");
+    ws.close();
   });
 }
 

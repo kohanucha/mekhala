@@ -343,11 +343,15 @@ impl CloudflareTransport {
     }
 
     /// Keeps the cached wallet info family bounded and removes keys that no
-    /// current code writes. Runs on the same alarm as the idle sweep: both
-    /// keep storage bounded by time, and the cache is only read while sockets
-    /// exist.
+    /// current code writes, at most once per `INFO_CACHE_SWEEP_SECONDS`. It
+    /// lists every `info:` and `conn:` key, so running it on every alarm would
+    /// cost 1,440 listings a day; the cap is also enforced on publish.
     async fn sweep_info_cache(&self) {
         let mut engine = self.engine.lock().await;
+        let interval = self.config.info_sweep_seconds;
+        if !engine.info_sweep_due(interval).await {
+            return;
+        }
 
         // One-way cleanup of key families earlier versions wrote (`info-p:`
         // aliases, Lightning Address `rate:` counters). This runs regardless of
@@ -359,14 +363,13 @@ impl CloudflareTransport {
             log_info!("storage: {} retired keys removed", retired);
         }
 
-        let config = &self.config;
-        if config.info_ttl_seconds == 0 && config.max_unpinned_info_events == 0 {
-            return;
-        }
         let removed = engine.prune_info_cache().await;
         if removed > 0 {
             log_info!("info cache: {} entries swept", removed);
         }
+        // Recorded even after a failed listing: the cap is also enforced on
+        // publish, so a retry one interval later only delays expiry.
+        engine.record_info_sweep(interval).await;
     }
 
     /// `None` when the block of ids cannot be read or saved: guessing would

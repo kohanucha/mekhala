@@ -34,6 +34,9 @@ pub(crate) const ORPHAN_SWEEP_LIMIT: usize = 128;
 /// When the orphan sweep last finished a full pass, in Unix seconds.
 const ORPHAN_SWEEP_KEY: &str = "orphan_sweep_at";
 
+/// When the alarm last ran the info cache sweep, in Unix seconds.
+const INFO_SWEEP_KEY: &str = "info_sweep_at";
+
 /// How many `info:` entries one listing reads. Trimming keeps only a summary
 /// of each, so memory stays at one page however large the cache is.
 const INFO_LIST_PAGE_SIZE: usize = 128;
@@ -1127,6 +1130,37 @@ impl<S: Storage> WalletRegistry<S> {
     /// `interval` seconds (`0` disables it) and removes at most
     /// [`ORPHAN_SWEEP_LIMIT`]; a pass cut short by that limit is not recorded,
     /// so the next call continues.
+    /// Whether the alarm's info cache sweep is due: always when `interval`
+    /// is 0, otherwise once `interval` seconds have passed since the last one.
+    /// The sweep lists every `info:` and `conn:` key, so it must not run on
+    /// every alarm. A failed read skips it; the next alarm asks again.
+    pub async fn info_sweep_due(&self, interval: u64) -> bool {
+        if interval == 0 {
+            return true;
+        }
+        match self.storage.get(INFO_SWEEP_KEY).await {
+            Ok(value) => value
+                .and_then(|value| value.as_u64())
+                .is_none_or(|last| (self.clock)().saturating_sub(last) >= interval),
+            Err(e) => {
+                log_error!("info cache sweep skipped: {}", e);
+                false
+            }
+        }
+    }
+
+    /// Records that the info cache sweep ran, unless `interval` is 0.
+    pub async fn record_info_sweep(&self, interval: u64) {
+        if interval == 0 {
+            return;
+        }
+        let now = (self.clock)();
+        let entries = HashMap::from([(INFO_SWEEP_KEY.to_string(), Value::from(now))]);
+        if let Err(e) = self.storage.put_batch(entries).await {
+            log_error!("info cache sweep time not saved: {}", e);
+        }
+    }
+
     pub async fn prune_orphaned_connections(
         &mut self,
         live: &HashSet<u32>,

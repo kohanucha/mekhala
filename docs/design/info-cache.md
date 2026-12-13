@@ -60,8 +60,9 @@ removes one, since that is the author's own request.
   high only forces a redundant listing; one that drifts low would weaken the
   cap, which is why the alarm reseeds it instead of trusting it forever.
 - `INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
-  own `created_at`. Enforced on the Durable Object alarm, so a cache nobody
-  reads still shrinks, and on read: `get_info` deletes an expired event whose
+  own `created_at`. Enforced on the Durable Object alarm, at most once per
+  `INFO_CACHE_SWEEP_SECONDS` (default: an hour, since each run lists every
+  `info:` and `conn:` key), so a cache nobody reads still shrinks, and on read: `get_info` deletes an expired event whose
   author was not pinned at the last enumeration. After a wake, and after a
   `REQ` that names a pubkey (it may pin one the last trim did not see), the
   pins are unknown until the next trim, so the event is served and that trim

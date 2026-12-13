@@ -20,4 +20,5 @@ export const PORTS = {
   infoCachePin: 8807,
   alarmWithoutIdleSweep: 8808,
   logLevel: 8809,
+  infoSweepInterval: 8810,
 };

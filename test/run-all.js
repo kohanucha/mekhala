@@ -82,6 +82,7 @@ const PRIVATE = [
   infoCache.testInfoCacheCap,
   infoCache.testInfoCacheCapAcrossPages,
   infoCache.testInfoCacheExpiry,
+  infoCache.testInfoSweepWaitsForItsInterval,
   infoCache.testInfoCachePinsLiveWallet,
   logging.testInfoLogsOffByDefault,
 ];

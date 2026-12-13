@@ -346,6 +346,18 @@ impl<S: Storage> NostrEngine<S> {
         self.registry.prune_info_cache().await
     }
 
+    /// Whether the alarm's info cache sweep is due (see
+    /// `WalletRegistry::info_sweep_due`).
+    pub async fn info_sweep_due(&self, interval: u64) -> bool {
+        self.registry.info_sweep_due(interval).await
+    }
+
+    /// Records that the info cache sweep ran (see
+    /// `WalletRegistry::record_info_sweep`).
+    pub async fn record_info_sweep(&self, interval: u64) {
+        self.registry.record_info_sweep(interval).await;
+    }
+
     /// Removes keys that earlier versions wrote and nothing current reads
     /// (see `WalletRegistry::prune_retired_keys`); returns how many keys were
     /// deleted.

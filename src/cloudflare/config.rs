@@ -17,6 +17,7 @@ pub struct CloudflareConfig {
     pub max_unpinned_info_events: usize,
     pub info_ttl_seconds: u64,
     pub orphan_sweep_seconds: u64,
+    pub info_sweep_seconds: u64,
     pub wallet_region: Option<String>,
     pub relay_secret: Option<String>,
     pub message_rate_limit_per_minute: u32,
@@ -70,6 +71,7 @@ impl CloudflareConfig {
                 3_600,
                 &mut unparsed,
             ),
+            info_sweep_seconds: parse_var(&read, "INFO_CACHE_SWEEP_SECONDS", 3_600, &mut unparsed),
             message_rate_limit_per_minute: parse_var(
                 &read,
                 "CONN_MAX_MESSAGES_PER_MINUTE",

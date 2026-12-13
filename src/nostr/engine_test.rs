@@ -2070,3 +2070,14 @@ fn test_ok_comes_before_the_delivered_event() {
         );
     });
 }
+
+#[test]
+fn test_engine_info_sweep_due_and_record() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let engine = new_test_engine();
+        assert!(engine.info_sweep_due(3600).await);
+        engine.record_info_sweep(3600).await;
+        assert!(!engine.info_sweep_due(3600).await);
+    });
+}

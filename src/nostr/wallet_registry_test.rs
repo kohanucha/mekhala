@@ -4231,3 +4231,58 @@ fn test_deletion_removes_a_pinned_event() {
         assert_eq!(registry.pinned_info_count, 0);
     });
 }
+
+// ── the info cache sweep runs once per interval ──
+
+#[test]
+fn test_info_sweep_is_due_once_per_interval() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        assert!(registry.info_sweep_due(3600).await, "never ran: due");
+
+        registry.record_info_sweep(3600).await;
+        set_test_time(1_700_003_599);
+        assert!(!registry.info_sweep_due(3600).await, "one second early");
+        set_test_time(1_700_003_600);
+        assert!(registry.info_sweep_due(3600).await, "a full interval later");
+    });
+}
+
+#[test]
+fn test_info_sweep_zero_interval_runs_every_time_and_records_nothing() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry.record_info_sweep(0).await;
+        assert!(registry.info_sweep_due(0).await);
+        assert!(!registry
+            .storage
+            .data
+            .lock()
+            .unwrap()
+            .contains_key(INFO_SWEEP_KEY));
+    });
+}
+
+#[test]
+fn test_info_sweep_waits_when_its_last_run_is_unreadable() {
+    futures::executor::block_on(async {
+        let registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        let (registry, _fail) =
+            woken_with_failing_reads(&registry.storage, INFO_SWEEP_KEY, test_limits());
+        assert!(!registry.info_sweep_due(3600).await);
+    });
+}
+
+/// A sweep time that cannot be saved leaves the sweep due, so the next alarm
+/// runs it again rather than skipping it for an interval it never recorded.
+#[test]
+fn test_info_sweep_stays_due_when_its_time_cannot_be_saved() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let registry = WalletRegistry::new(MockStorage::with_fail(), test_limits(), test_now);
+        registry.record_info_sweep(3600).await;
+        assert!(registry.info_sweep_due(3600).await);
+    });
+}

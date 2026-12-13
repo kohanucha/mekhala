@@ -52,6 +52,10 @@ Rejected:
 - A live wallet keeps its event through a flood and past 30 days.
 - The cache can hold up to 1,000 unpinned plus 10,000 pinned events, about
   44 MiB at the 4 KiB ceiling, and each trim lists `conn:` as well as `info:`.
+  Amended 2026-12-13: the alarm trims at most once per
+  `INFO_CACHE_SWEEP_SECONDS` (default 3600) rather than on every alarm, which
+  cost 1,440 × (info events + connections) rows read a day. The cap is still
+  enforced on publish; expiry may wait up to that interval.
 - `INFO_CACHE_MAX_EVENTS` is no longer read; a deployment that set it in the
   dashboard must rename it.
 - Right after a wake or a `REQ` that names a pubkey, an expired event of a
