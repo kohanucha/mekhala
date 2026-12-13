@@ -84,7 +84,7 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
 - `INFO_CACHE_TTL_SECONDS` - optional, default: 2592000 (30 days), `0` disables
   expiry of unpinned info events
 - `INFO_CACHE_SWEEP_SECONDS` - optional, default: 3600: how often the alarm
-  runs the info cache trim and `prune_retired_keys`. Each run lists every
+  runs the info cache trim. Each run lists every
   `info:` and `conn:` key, so running it every minute would cost
   1,440 × (info events + connections) rows a day. `0` runs it on every alarm.
   The cap is also enforced on publish; only expiry waits for this sweep
@@ -99,7 +99,7 @@ Read the file before changing the behaviour it describes:
 - `docs/design/connection-admission.md`: admission caps, identity tags, idle
   and orphan sweeps.
 - `docs/design/info-cache.md`: kind 13194 cache bounds, replacement rule,
-  author-only discovery, retired key families.
+  author-only discovery.
 - `docs/design/message-budget.md`: the per-connection frame budget.
 
 ## Common Gotchas

@@ -149,10 +149,7 @@ A live publish is unaffected: it is routed like any other NIP-01 event, so an
 app already subscribed when the wallet publishes still receives it. Only
 replay — the case where the app subscribes after the fact — has no path.
 
-Keys written by the version that did index `p` tags (`info-p:`) are deleted by
-`prune_retired_keys()`, which the alarm calls. The same sweep removes the
-`rate:` counters of the Lightning Address callback limiter that used to live in
-this relay. Nothing writes either family any more, so the sweep is a one-way
-migration: at most 128 keys per pass across both families, and its "already
-empty" case is one `list_page` per family. To retire another key family,
-add its prefix to `RETIRED_KEY_PREFIXES` in `src/nostr/wallet_registry.rs`.
+Keys from earlier versions (`info-p:` aliases of the version that indexed `p`
+tags, `rate:` counters of the Lightning Address limiter) were removed by an
+alarm sweep, dropped in 2026-12 once production had run it long enough.
+Nothing reads either prefix, so a key that remains only takes up space.

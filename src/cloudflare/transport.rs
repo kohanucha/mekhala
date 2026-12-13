@@ -342,8 +342,8 @@ impl CloudflareTransport {
         false
     }
 
-    /// Keeps the cached wallet info family bounded and removes keys that no
-    /// current code writes, at most once per `INFO_CACHE_SWEEP_SECONDS`. It
+    /// Keeps the cached wallet info family bounded, at most once per
+    /// `INFO_CACHE_SWEEP_SECONDS`. It
     /// lists every `info:` and `conn:` key, so running it on every alarm would
     /// cost 1,440 listings a day; the cap is also enforced on publish.
     async fn sweep_info_cache(&self) {
@@ -351,16 +351,6 @@ impl CloudflareTransport {
         let interval = self.config.info_sweep_seconds;
         if !engine.info_sweep_due(interval).await {
             return;
-        }
-
-        // One-way cleanup of key families earlier versions wrote (`info-p:`
-        // aliases, Lightning Address `rate:` counters). This runs regardless of
-        // the cache bounds below because those bounds only control
-        // `info:`/`infoid:`; leaving the retired keys behind would leak storage
-        // forever.
-        let retired = engine.prune_retired_keys().await;
-        if retired > 0 {
-            log_info!("storage: {} retired keys removed", retired);
         }
 
         let removed = engine.prune_info_cache().await;

@@ -363,13 +363,6 @@ impl<S: Storage> NostrEngine<S> {
         self.registry.record_info_sweep(interval).await;
     }
 
-    /// Removes keys that earlier versions wrote and nothing current reads
-    /// (see `WalletRegistry::prune_retired_keys`); returns how many keys were
-    /// deleted.
-    pub async fn prune_retired_keys(&mut self) -> usize {
-        self.registry.prune_retired_keys().await
-    }
-
     /// Restores the connection's subscriptions from storage into the live
     /// index; returns whether it has subscriptions afterwards.
     ///
