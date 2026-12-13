@@ -70,7 +70,7 @@ Configurable via `wrangler.toml` or environment variables:
 
 ### Common Commands
 - **Build WASM:** `./scripts/build.sh` (Requires Rust + `wasm32` target + `worker-build`)
-- **Local Dev:** `npx wrangler dev` (Runs locally on port `8787`)
+- **Local Dev:** `test/node_modules/.bin/wrangler dev` after `cd test && npm ci` (runs locally on port `8787` with the pinned wrangler)
 - **Unit Tests:** `cargo test`
 - **Integration Tests:** `./scripts/test.sh` (Runs E2E compilation, DO setup, and Node.js checks)
 

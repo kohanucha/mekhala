@@ -22,8 +22,9 @@ gate_coverage() {
       --fail-under-lines 95 --fail-under-regions 90 --fail-under-functions 80
 }
 gate_deny() { cargo deny check; }
+# Always `npm ci`: an older install may lack the wrangler version test/package.json pins.
 gate_integration() {
-  { [ -d test/node_modules ] || (cd test && npm ci); } && ./scripts/test.sh
+  (cd test && npm ci --no-audit --no-fund) && ./scripts/test.sh
 }
 gate_mutants() { ./scripts/mutants.sh; }
 

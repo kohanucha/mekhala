@@ -59,6 +59,13 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
+# The wrangler version pinned in test/package.json, the one CI runs.
+WRANGLER=test/node_modules/.bin/wrangler
+if [ ! -x "$WRANGLER" ]; then
+    echo "❌ $WRANGLER not found: run (cd test && npm ci)"
+    exit 1
+fi
+
 # 2.5. Check port availability
 echo "Checking port $PORT..."
 PIDS=$(lsof -ti :$PORT 2>/dev/null)
@@ -106,7 +113,7 @@ echo "Step 3: Starting local relay on port $PORT..."
 # hold sockets open while waiting, so the gate would refuse healthy traffic.
 # Each gate has a dedicated test that starts its own relay — see
 # test/suites/private/.
-npx wrangler dev --port $PORT --ip 127.0.0.1 --persist-to "$STATE_DIR" \
+"$WRANGLER" dev --port $PORT --ip 127.0.0.1 --persist-to "$STATE_DIR" \
     --var CONN_MAX_PER_IP:0 \
     --var CONN_MAX_PER_ASN:0 \
     --var CONN_IDLE_TIMEOUT_SECONDS:0 \
