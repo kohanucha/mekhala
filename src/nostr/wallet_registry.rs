@@ -10,20 +10,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Key families written by earlier versions and by nothing current:
-///
-/// - `info-p:` — aliases from the version that replayed a cached info event to
-///   `#p`-only subscriptions (up to ten per cached event).
-/// - `rate:` — per-source counters of the Lightning Address callback limiter,
-///   which moved out of the relay.
-const RETIRED_KEY_PREFIXES: [&str; 2] = ["info-p:", "rate:"];
-
-/// How many retired keys one sweep removes, across every family.
-///
-/// A deployed relay can hold thousands of them. Bounding one pass keeps the
-/// Durable Object alarm short; the next alarm continues where this one stopped.
-const RETIRED_KEY_SWEEP_LIMIT: usize = 128;
-
 /// Most entries one storage call may carry: Durable Object `put`, `get` and
 /// `delete` take at most 128 keys at a time.
 pub const MAX_STORAGE_BATCH: usize = 128;
@@ -68,8 +54,8 @@ pub trait Storage {
     ///
     /// Used to bound the info cache, which cannot be sized without an
     /// enumeration (the number of cached wallets is not tracked anywhere that
-    /// survives hibernation), and to sweep retired key families. Callers page
-    /// through so that memory does not grow with the number of entries.
+    /// survives hibernation). Callers page through so that memory does not
+    /// grow with the number of entries.
     ///
     /// `Err` when the listing failed: callers must not read that as "no keys".
     async fn list_page(
@@ -1240,35 +1226,6 @@ impl<S: Storage> WalletRegistry<S> {
             }
             start_after = Some(next);
         }
-    }
-
-    /// Deletes keys in the [`RETIRED_KEY_PREFIXES`] families. Nothing writes
-    /// them any more, so this is a one-way cleanup for already-deployed
-    /// storage; returns how many keys were removed.
-    ///
-    /// One pass removes at most [`RETIRED_KEY_SWEEP_LIMIT`] keys in total, and
-    /// skips the listing of later families once that budget is spent. The next
-    /// alarm continues where this one stopped; on clean storage a pass costs
-    /// one listing per family.
-    pub async fn prune_retired_keys(&self) -> usize {
-        let mut keys: Vec<String> = Vec::new();
-        for prefix in RETIRED_KEY_PREFIXES {
-            let room = RETIRED_KEY_SWEEP_LIMIT.saturating_sub(keys.len());
-            if room == 0 {
-                break;
-            }
-            match self.storage.list_page(prefix, None, room).await {
-                Ok(page) => keys.extend(page.into_iter().map(|(key, _)| key)),
-                Err(e) => {
-                    log_warn!("retired key listing failed: {}: {}", prefix, e);
-                }
-            }
-        }
-        if keys.is_empty() {
-            return 0;
-        }
-        self.delete_all(&keys).await;
-        keys.len()
     }
 
     /// Loads the cached event for `pubkey` without applying the time to live.

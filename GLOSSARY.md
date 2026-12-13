@@ -48,8 +48,6 @@ connects to the relay as an ordinary NWC client.
 - **Orphaned connection**: stored state (`conn:` and routing memberships) whose
   socket was dropped without a close event, by a deploy, an eviction or a
   crash. Removed on the next event that targets it, or by the alarm.
-- **Retired key families** (`info-p:`, `rate:`): keys earlier versions wrote and
-  nothing current reads, deleted by the alarm at most 128 per pass.
 - **Clock seam**: `NostrEngine` takes `fn() -> u64` as its clock
   (`crate::util::now` in production). No domain module calls `now()` directly.
 - **WindowCounter** (`src/util/window.rs`): a fixed 60-second window. The
@@ -75,8 +73,8 @@ Owns the sockets, WebSocket Hibernation and the alarm. It provides
 
 - `ConnectionRegistry` (`src/cloudflare/connection.rs`): sockets, admission
   (per-address, per-ASN and total caps) and the per-connection message budget.
-- The alarm runs the idle sweep, the orphan sweep, the retired-key sweep and
-  the info cache trim, in that order: an orphan must stop pinning before the
+- The alarm runs the idle sweep, the orphan sweep and the info cache
+  trim, in that order: an orphan must stop pinning before the
   trim reads the pins.
 - Calls `NostrEngine` for every frame and carries out its responses: `Send` to
   deliver, `WakeUp` to restore a hibernated subscriber (or remove it when its

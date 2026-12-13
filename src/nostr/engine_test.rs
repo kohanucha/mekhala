@@ -1701,39 +1701,6 @@ fn test_engine_prune_info_cache_removes_expired_events() {
 }
 
 #[test]
-fn test_engine_prune_retired_keys_removes_stale_keys() {
-    futures::executor::block_on(async {
-        use std::collections::HashMap;
-        use std::sync::{Arc, Mutex};
-
-        let data = Arc::new(Mutex::new(HashMap::new()));
-        let storage = MockStorage {
-            data: data.clone(),
-            fail_put_batch: false,
-        };
-        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
-
-        // Keys left behind by the version that indexed `p` tags.
-        {
-            let mut data = data.lock().unwrap();
-            data.insert("info-p:app".to_string(), serde_json::json!("wallet"));
-            data.insert("info-p:other".to_string(), serde_json::json!("wallet2"));
-        }
-
-        assert_eq!(engine.prune_retired_keys().await, 2);
-
-        {
-            let data = data.lock().unwrap();
-            assert!(data.get("info-p:app").is_none());
-            assert!(data.get("info-p:other").is_none());
-        }
-
-        // Nothing left to sweep.
-        assert_eq!(engine.prune_retired_keys().await, 0);
-    });
-}
-
-#[test]
 fn test_engine_prune_orphaned_connections_reports_the_count() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
