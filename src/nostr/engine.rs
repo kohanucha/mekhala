@@ -207,8 +207,13 @@ impl<S: Storage> NostrEngine<S> {
                 .collect();
 
             if k_tags.is_empty() || k_tags.contains(&13194) {
-                log_info!("info deleted for author: pk={}", short(author, 8));
-                self.registry.delete_info(author).await;
+                // NIP-09: only versions up to the deletion's `created_at`, so a
+                // replayed old deletion cannot remove a later info event.
+                let cached = self.registry.get_info(author).await;
+                if cached.is_some_and(|info| info.created_at <= event.created_at) {
+                    log_info!("info deleted for author: pk={}", short(author, 8));
+                    self.registry.delete_info(author).await;
+                }
             }
         } else {
             for event_id in &e_tag_ids {

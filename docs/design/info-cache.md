@@ -111,7 +111,9 @@ expires by `INFO_CACHE_TTL_SECONDS`, and never expires while a subscription
 pins its author. A tombstone in `info:<author>` would close that, at the cost of a second value shape in every reader of the family and a rule to
 expire tombstones when both bounds are `0`; it was left out on purpose. A
 wallet's own new info event is unaffected, since it is signed with a later
-`created_at`.
+`created_at`: a deletion by `e` tag must name the cached event's id, and one
+by `k` tag (or no tag) removes only an event no later than its own
+`created_at` (NIP-09), so replaying an old deletion leaves it in place.
 
 Trade-off: TTL is measured against `created_at`, which the publisher controls.
 A wallet that republishes or stays subscribed keeps its entry; one that does

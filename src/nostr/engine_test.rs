@@ -508,6 +508,41 @@ fn test_kind_5_deletion_with_k_tag() {
     });
 }
 
+/// A deletion without an `e` tag removes only info events up to its own
+/// `created_at`, so replaying an old one cannot remove a republished event.
+#[test]
+fn test_kind_5_deletion_older_than_the_info_keeps_it() {
+    futures::executor::block_on(async {
+        let k_tag = Tag::Other("k".into(), vec![serde_json::json!("13194")]);
+        for tags in [vec![k_tag], vec![]] {
+            let mut engine = new_test_engine();
+            let info_event = Event {
+                id: "info1".into(),
+                pubkey: "alice".into(),
+                created_at: test_now(),
+                kind: 13194,
+                tags: vec![],
+                content: String::new(),
+                sig: "sig1".into(),
+            };
+            engine.process_info_event(info_event).await;
+
+            let deletion_event = Event {
+                id: "del1".into(),
+                pubkey: "alice".into(),
+                created_at: test_now() - 1,
+                kind: 5,
+                tags,
+                content: String::new(),
+                sig: "sig2".into(),
+            };
+            engine.process_deletion_event(&deletion_event).await;
+
+            assert!(has_info(&mut engine, "alice").await);
+        }
+    });
+}
+
 #[test]
 fn test_validate_event_rejects_invalid_kind() {
     let engine = new_test_engine();
