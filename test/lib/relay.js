@@ -201,7 +201,14 @@ export async function withRelay(
     }
     console.log("Relay is up.");
 
-    await fn({ httpURL, wsURL, log: () => output });
+    try {
+      await fn({ httpURL, wsURL, log: () => output });
+    } catch (e) {
+      // The caller sees only the error; this relay's own output is the only
+      // record of what it did, and it is discarded once the relay stops.
+      console.error(`--- relay on port ${port}: last output ---\n${output.slice(-4000)}\n---`);
+      throw e;
+    }
   } finally {
     await stop();
   }
