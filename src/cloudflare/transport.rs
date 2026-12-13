@@ -173,7 +173,7 @@ pub struct CloudflareTransport {
 impl DurableObject for CloudflareTransport {
     fn new(state: State, env: Env) -> Self {
         let config = CloudflareConfig::from_env(&env);
-        if crate::cloudflare::auth::from_config(&config).is_public() {
+        if crate::auth::AccessPolicy::new(config.relay_secret.clone()).is_public() {
             log_warn!("public relay: AUTH_RELAY_SECRET is not set, anyone can connect");
         }
         if config.connection_sweep_seconds == 0 {
@@ -289,12 +289,14 @@ impl DurableObject for CloudflareTransport {
             reason,
             was_clean
         );
-        self.handle_disconnect(&ws).await
+        self.handle_disconnect(&ws).await;
+        Ok(())
     }
 
     async fn websocket_error(&self, ws: WebSocket, error: Error) -> Result<()> {
         log_debug!("→ websocket_error handler invoked err={}", error);
-        self.handle_disconnect(&ws).await
+        self.handle_disconnect(&ws).await;
+        Ok(())
     }
 }
 
@@ -469,7 +471,7 @@ impl CloudflareTransport {
 
         let mut freed = 0usize;
         if admission == Admission::Full {
-            if !self.reclaim_idle_slot(&existing, now).await? {
+            if !self.reclaim_idle_slot(&existing, now).await {
                 log_warn!(
                     "✗ connection rejected: max={} connections reached",
                     limits.total
@@ -521,7 +523,7 @@ impl CloudflareTransport {
     /// client the relay exists for. Candidates are considered oldest first
     /// and only past `CONN_EVICT_MIN_IDLE_SECONDS`, so a client that just
     /// connected still has time to subscribe.
-    async fn reclaim_idle_slot(&self, existing: &[Attachment], now: u64) -> Result<bool> {
+    async fn reclaim_idle_slot(&self, existing: &[Attachment], now: u64) -> bool {
         let min_idle = u64::try_from(self.config.evict_min_idle_seconds).unwrap_or(u64::MAX);
         // Order and eligibility both use the merged activity time: an
         // attachment can lag the memory record by up to the refresh interval,
@@ -548,9 +550,8 @@ impl CloudflareTransport {
                 .get_websockets()
                 .into_iter()
                 .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id));
-            let responses = engine.on_terminate(id).await;
+            engine.on_terminate(id).await;
             self.connections.borrow_mut().remove(id);
-            self.process_responses(responses, &mut engine).await?;
             drop(engine);
 
             if let Some(ws) = ws {
@@ -561,10 +562,10 @@ impl CloudflareTransport {
                 id,
                 now.saturating_sub(seen)
             );
-            return Ok(true);
+            return true;
         }
 
-        Ok(false)
+        false
     }
 
     /// Closes every connection that has been idle longer than
@@ -593,9 +594,8 @@ impl CloudflareTransport {
                 continue;
             }
 
-            let responses = engine.on_terminate(attachment.id).await;
+            engine.on_terminate(attachment.id).await;
             self.connections.borrow_mut().remove(attachment.id);
-            let _ = self.process_responses(responses, &mut engine).await;
             drop(engine);
 
             log_info!(
@@ -694,15 +694,13 @@ impl CloudflareTransport {
         Some(seconds.saturating_mul(1000))
     }
 
-    async fn handle_disconnect(&self, ws: &WebSocket) -> Result<()> {
+    async fn handle_disconnect(&self, ws: &WebSocket) {
         let mut engine = self.engine.lock().await;
         if let Some(id) = self.wake_up_with_handler(ws, &mut engine).await {
             log_info!("- conn={} disconnected", id);
-            let responses = engine.on_terminate(id).await;
-            self.process_responses(responses, &mut engine).await?;
+            engine.on_terminate(id).await;
             self.connections.borrow_mut().remove(id);
         }
-        Ok(())
     }
 
     async fn process_responses(
@@ -733,7 +731,7 @@ impl CloudflareTransport {
                         // one was dropped without a close event (a deploy or
                         // an eviction). Nothing else would remove its state.
                         log_info!("- conn={} has no socket: removing its state", connection_id);
-                        let _ = engine.on_terminate(connection_id).await;
+                        engine.on_terminate(connection_id).await;
                         self.connections.borrow_mut().remove(connection_id);
                         gone.insert(connection_id);
                     }

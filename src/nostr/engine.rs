@@ -331,10 +331,9 @@ impl<S: Storage> NostrEngine<S> {
     }
 
     /// Final teardown: removes live index entries and persisted state.
-    pub async fn on_terminate(&mut self, id: u32) -> Vec<EngineResponse> {
+    pub async fn on_terminate(&mut self, id: u32) {
         log_debug!("terminate conn={}", id);
         self.registry.on_terminate(id).await;
-        Vec::new()
     }
 
     /// Removes the stored state of connections whose socket is gone without

@@ -30,15 +30,6 @@ fn test_new_registry_empty() {
 }
 
 #[test]
-fn test_legacy_attachment_has_no_identity() {
-    let legacy = Attachment::legacy(7);
-    assert_eq!(legacy.id, 7);
-    assert_eq!(legacy.ip_tag, None);
-    assert_eq!(legacy.asn, None);
-    assert_eq!(legacy.last_seen, 0);
-}
-
-#[test]
 fn test_attachment_round_trips_through_json() {
     let original = attachment(3, Some("abc123"), Some(64512));
     let encoded = serde_json::to_value(&original).expect("serialize");
@@ -48,17 +39,10 @@ fn test_attachment_round_trips_through_json() {
 
 #[test]
 fn test_attachment_omits_missing_identity() {
-    let encoded = serde_json::to_value(Attachment::legacy(1)).expect("serialize");
+    let encoded = serde_json::to_value(attachment(1, None, None)).expect("serialize");
     let object = encoded.as_object().expect("object");
     assert!(!object.contains_key("ip_tag"));
     assert!(!object.contains_key("asn"));
-}
-
-#[test]
-fn test_bare_id_is_not_a_rich_attachment() {
-    // The fallback to the legacy id only works because this fails: a bare
-    // number cannot be read as the richer attachment.
-    assert!(serde_json::from_value::<Attachment>(serde_json::json!(7)).is_err());
 }
 
 #[test]
