@@ -15,11 +15,13 @@ fi
 # 3. Add Wasm target
 rustup target add wasm32-unknown-unknown
 
-# 4. Check if worker-build is installed
-if ! command -v worker-build &> /dev/null
+# 4. Use the pinned worker-build. The workflows key their cache on this file,
+# so changing the version here is all an upgrade needs.
+WORKER_BUILD_VERSION="0.8.1"
+if [ "$(worker-build --version 2>/dev/null)" != "$WORKER_BUILD_VERSION" ]
 then
-    echo "worker-build not found, installing..."
-    cargo install worker-build
+    echo "installing worker-build $WORKER_BUILD_VERSION..."
+    cargo install worker-build --version "$WORKER_BUILD_VERSION" --locked --force
 fi
 
 # 5. Run the build

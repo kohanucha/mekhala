@@ -97,7 +97,8 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/worker-build
-          key: ${{ runner.os }}-worker-build
+          # `scripts/build.sh` pins the version and installs it when missing.
+          key: ${{ runner.os }}-worker-build-${{ hashFiles('scripts/build.sh') }}
 
       - name: Run Full Test Suite
         run: |

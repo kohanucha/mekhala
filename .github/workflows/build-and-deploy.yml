@@ -6,6 +6,12 @@ on:
       - main
   workflow_dispatch:
 
+# One deploy at a time, in push order: two runs side by side could let the
+# older commit finish last and stay live.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -43,11 +49,8 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/worker-build
-          key: ${{ runner.os }}-worker-build
-
-      - name: Install worker-build
-        if: steps.cache-worker-build.outputs.cache-hit != 'true'
-        run: cargo install worker-build
+          # `scripts/build.sh` pins the version and installs it when missing.
+          key: ${{ runner.os }}-worker-build-${{ hashFiles('scripts/build.sh') }}
 
       - name: Build & Deploy Worker
         uses: cloudflare/wrangler-action@v4

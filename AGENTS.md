@@ -23,8 +23,12 @@ This file is the only agent instruction file in the repository.
 | Post-deploy smoke | `AUTH_RELAY_SECRET=<secret> node test/smoke.js <host>` | By hand after a deploy: NIP-11, private mode, an NWC round trip, and delivery after a silence long enough to hibernate |
 
 ## Build Requirements
-- `cargo install worker-build` (the toolchain installs itself from
-  `rust-toolchain.toml`)
+- `worker-build` is pinned in `scripts/build.sh`, which installs that
+  version when a different one is on the `PATH`; both workflows key their
+  cache on that file. Bump the version there, not in the workflows. The
+  toolchain installs itself from `rust-toolchain.toml`.
+- Deploys run one at a time in push order (`concurrency: deploy` in
+  `build-and-deploy.yml`), so an older commit cannot finish last and stay live.
 
 ## Rust style
 `rustfmt` and `clippy::pedantic` (`-D warnings` in CI) enforce formatting and
