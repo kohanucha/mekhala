@@ -171,6 +171,11 @@ impl DurableObject for CloudflareTransport {
         if crate::cloudflare::auth::from_config(&config).is_public() {
             log_warn!("public relay: AUTH_RELAY_SECRET is not set, anyone can connect");
         }
+        if config.connection_sweep_seconds == 0 {
+            log_warn!(
+                "CONN_SWEEP_SECONDS=0: no alarm, so no idle, orphan or info cache sweep runs"
+            );
+        }
         if config.orphan_sweep_seconds == 0 {
             log_warn!(
                 "CONN_ORPHAN_SWEEP_SECONDS=0: closed connections keep their info events pinned"
@@ -637,7 +642,7 @@ impl CloudflareTransport {
         observed.map_or(attachment.last_seen, |seen| seen.max(attachment.last_seen))
     }
 
-    /// Arms the idle sweep if it is enabled and not already scheduled.
+    /// Arms the alarm if it is enabled and not already scheduled.
     async fn arm_sweep(&self) {
         let Some(interval_ms) = self.sweep_interval_ms() else {
             return;
@@ -674,9 +679,10 @@ impl CloudflareTransport {
         }
     }
 
-    /// Delay between sweeps, or `None` when the sweep is switched off.
+    /// Delay between alarms, or `None` when `CONN_SWEEP_SECONDS=0` switches
+    /// the alarm off. An idle timeout of 0 skips only the idle sweep.
     fn sweep_interval_ms(&self) -> Option<i64> {
-        if self.config.idle_timeout_seconds == 0 || self.config.connection_sweep_seconds == 0 {
+        if self.config.connection_sweep_seconds == 0 {
             return None;
         }
         let seconds = i64::try_from(self.config.connection_sweep_seconds).unwrap_or(i64::MAX);

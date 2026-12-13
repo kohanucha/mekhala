@@ -113,3 +113,37 @@ export async function testOrphanedConnectionCleanup() {
     });
   });
 }
+
+/**
+ * `CONN_IDLE_TIMEOUT_SECONDS=0` turns off the idle sweep only: the alarm still
+ * runs its other jobs, here the info-cache trim, and an idle socket stays open.
+ */
+export async function testAlarmRunsWithoutIdleSweep() {
+  console.log("\n--- Testing that the alarm runs with the idle sweep off ---");
+  const vars = {
+    CONN_IDLE_TIMEOUT_SECONDS: 0,
+    CONN_SWEEP_SECONDS: 1,
+    INFO_CACHE_MAX_UNPINNED: 0,
+    INFO_CACHE_TTL_SECONDS: 1,
+  };
+
+  await withRelay({ port: PORTS.alarmWithoutIdleSweep, vars }, async ({ wsURL, log }) => {
+    const ws = await connect(wsURL); // arms the alarm; holds no subscription
+    const info = finalizeEvent(
+      { kind: 13194, created_at: now() - 60, tags: [], content: "pay_invoice" },
+      generateSecretKey(),
+    );
+    ws.send(JSON.stringify(["EVENT", info]));
+    await waitForMessage(ws, (msg) => msg[0] === "OK" && msg[1] === info.id, 5000, "OK for the info event");
+
+    const deadline = Date.now() + 10_000;
+    while (!log().includes("info cache trimmed") && Date.now() < deadline) {
+      await wait(250);
+    }
+    check(log().includes("info cache trimmed"), "the alarm did not run with the idle sweep off");
+    console.log("✅ The alarm trimmed the expired info event.");
+    check(ws.readyState === WebSocket.OPEN, "an idle connection was closed with the idle sweep off");
+    console.log("✅ The idle connection stayed open.");
+    ws.close();
+  });
+}
