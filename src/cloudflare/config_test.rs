@@ -1,65 +1,47 @@
 use super::*;
 
-#[test]
-fn test_parse_opt_missing() {
-    assert_eq!(CloudflareConfig::parse_opt(None, 42), 42);
+/// Parses `value` as variable `X`; returns the result and
+/// the names recorded as unparsed.
+fn parse<T: FromStr>(value: Option<&str>, default: T) -> (T, Vec<&'static str>) {
+    let read = |_: &str| value.map(str::to_string);
+    let mut unparsed = Vec::new();
+    let result = parse_var(&read, "X", default, &mut unparsed);
+    (result, unparsed)
 }
 
 #[test]
-fn test_parse_opt_valid() {
-    assert_eq!(CloudflareConfig::parse_opt(Some("100".into()), 42), 100);
+fn test_unset_uses_default() {
+    assert_eq!(parse::<usize>(None, 42), (42, vec![]));
 }
 
 #[test]
-fn test_parse_opt_invalid_uses_default() {
+fn test_valid_value_is_used() {
+    assert_eq!(parse::<usize>(Some("100"), 42), (100, vec![]));
+}
+
+#[test]
+fn test_zero_is_kept() {
+    assert_eq!(parse::<usize>(Some("0"), 42), (0, vec![]));
+    assert_eq!(parse::<u32>(Some("0"), 42), (0, vec![]));
+}
+
+#[test]
+fn test_empty_uses_default_without_a_warning() {
+    assert_eq!(parse::<usize>(Some(""), 42), (42, vec![]));
+}
+
+/// A typo such as `1O` must not pass as the default without a word.
+#[test]
+fn test_unparsable_value_uses_default_and_is_recorded() {
+    assert_eq!(parse::<usize>(Some("1O"), 42), (42, vec!["X"]));
+    assert_eq!(parse::<u32>(Some("ten"), 42), (42, vec!["X"]));
+    assert_eq!(parse::<u64>(Some("-1"), 42), (42, vec!["X"]));
+}
+
+#[test]
+fn test_u64_beyond_u32_is_kept() {
     assert_eq!(
-        CloudflareConfig::parse_opt(Some("not-a-number".into()), 42),
-        42
+        parse::<u64>(Some("5000000000"), 42),
+        (5_000_000_000, vec![])
     );
-}
-
-#[test]
-fn test_parse_opt_zero() {
-    assert_eq!(CloudflareConfig::parse_opt(Some("0".into()), 42), 0);
-}
-
-#[test]
-fn test_parse_opt_empty_uses_default() {
-    assert_eq!(CloudflareConfig::parse_opt(Some(String::new()), 42), 42);
-}
-
-#[test]
-fn test_parse_opt_u64_valid() {
-    assert_eq!(
-        CloudflareConfig::parse_opt_u64(Some("2592000".into()), 42),
-        2_592_000
-    );
-}
-
-#[test]
-fn test_parse_opt_u64_invalid_uses_default() {
-    assert_eq!(
-        CloudflareConfig::parse_opt_u64(Some("not-a-number".into()), 42),
-        42
-    );
-}
-
-#[test]
-fn test_parse_opt_u64_zero_is_kept() {
-    assert_eq!(CloudflareConfig::parse_opt_u64(Some("0".into()), 42), 0);
-}
-
-#[test]
-fn test_parse_opt_u32_valid() {
-    assert_eq!(CloudflareConfig::parse_opt_u32(Some("10".into()), 42), 10);
-}
-
-#[test]
-fn test_parse_opt_u32_invalid_uses_default() {
-    assert_eq!(CloudflareConfig::parse_opt_u32(Some("ten".into()), 42), 42);
-}
-
-#[test]
-fn test_parse_opt_u32_zero_disables() {
-    assert_eq!(CloudflareConfig::parse_opt_u32(Some("0".into()), 42), 0);
 }

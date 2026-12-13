@@ -20,6 +20,12 @@ pub struct Event {
     pub sig: String,
 }
 
+/// Whether the relay takes events of `kind`: deletions, wallet info and the
+/// NIP-47 request, response and notification kinds.
+pub fn is_allowed_kind(kind: u64) -> bool {
+    matches!(kind, 5 | 13194 | 23194..=23197)
+}
+
 impl Event {
     /// Length of the event as stored JSON. One that cannot be serialized
     /// counts as too large.
@@ -75,10 +81,8 @@ impl Event {
     /// check (`InvalidKind`, `MissingTag`, `LimitExceeded`,
     /// `TimestampTooFar`, `InvalidId`, `MalformedHex`, `InvalidSignature`).
     pub fn verify(&self, current_time: u64, limits: &Limits) -> Result<(), RelayError> {
-        // Enforce allowed kinds
-        match self.kind {
-            5 | 13194 | 23194 | 23195 | 23196 | 23197 => {}
-            _ => return Err(RelayError::InvalidKind),
+        if !is_allowed_kind(self.kind) {
+            return Err(RelayError::InvalidKind);
         }
 
         // Enforce tags for specific NWC kinds

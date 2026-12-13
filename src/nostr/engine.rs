@@ -116,19 +116,9 @@ impl<S: Storage> NostrEngine<S> {
     /// Validate an event without routing it. Returns `Ok(event_id)` if
     /// accepted, or `Err((event_id, error_message))` if rejected.
     pub fn validate_event(&self, event: &Event) -> Result<(), (String, String)> {
-        let ts = (self.clock)();
-        match event.kind {
-            5 | 13194 | 23194..=23197 => event
-                .verify(ts, &self.limits)
-                .map_err(|e| (event.id.clone(), e.to_string())),
-            _ => {
-                log_warn!(
-                    "event rejected: kind={} reason=kind not allowed",
-                    event.kind
-                );
-                Err((event.id.clone(), "blocked: event kind not allowed".into()))
-            }
-        }
+        event
+            .verify((self.clock)(), &self.limits)
+            .map_err(|e| (event.id.clone(), e.to_string()))
     }
 
     /// Route a pre-verified event. Does NOT send OK — the caller is responsible
