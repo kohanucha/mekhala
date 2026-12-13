@@ -51,8 +51,8 @@ Configurable via `wrangler.toml` or environment variables:
 | `CONN_MAX_PER_IP` | `5` | Max concurrent connections from one client address; `0` disables. |
 | `CONN_MAX_PER_ASN` | `20` | Max concurrent connections from one autonomous system; `0` disables. |
 | `CONN_MAX_MESSAGES_PER_MINUTE` | `120` | Frames a connection may send per minute before it is closed with a `NOTICE`; `0` disables. |
-| `CONN_IDLE_TIMEOUT_SECONDS` | `120` | Close connections idle longer than this that hold no subscription; `0` disables. |
-| `CONN_SWEEP_SECONDS` | `60` | How often the idle sweep runs; `0` disables. |
+| `CONN_IDLE_TIMEOUT_SECONDS` | `120` | Close connections idle longer than this that hold no subscription; `0` disables this sweep only. |
+| `CONN_SWEEP_SECONDS` | `60` | How often the alarm runs the idle, orphan and info cache sweeps; `0` disables all three. |
 | `CONN_EVICT_MIN_IDLE_SECONDS` | `10` | Minimum idle time before a subscription-less connection may be closed to free a slot. |
 | `CONN_ORPHAN_SWEEP_SECONDS` | `3600` | How often the alarm removes the stored state of connections dropped without a close (after a deploy); `0` disables. |
 | `SUB_MAX_PER_CONN` | `100` | Max subscriptions one connection may hold. |

@@ -18,4 +18,5 @@ export const PORTS = {
   forgedIdentity: 8805,
   evictionOrder: 8806,
   infoCachePin: 8807,
+  alarmWithoutIdleSweep: 8808,
 };

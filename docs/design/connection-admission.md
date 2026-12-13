@@ -28,7 +28,10 @@ Identity and a last-seen timestamp ride on the WebSocket attachment
 timestamp is refreshed at most every 30 s. `CONN_IDLE_TIMEOUT_SECONDS` closes
 connections that hold no subscription and have been silent that long, driven
 by the Durable Object alarm (`alarm()`), which re-arms itself every
-`CONN_SWEEP_SECONDS` while sockets exist.
+`CONN_SWEEP_SECONDS` while sockets exist. An idle timeout of 0 skips only this
+sweep: the alarm keeps running the orphan and info cache sweeps.
+`CONN_SWEEP_SECONDS=0` turns the alarm off, and the Durable Object logs a
+warning when it starts.
 
 ## Connections lost without a close
 

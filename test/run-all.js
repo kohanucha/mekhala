@@ -75,6 +75,7 @@ const PRIVATE = [
   admission.testIdentityHeadersCannotBeForged,
   budget.testMessageBudget,
   sweeps.testOrphanedConnectionCleanup,
+  sweeps.testAlarmRunsWithoutIdleSweep,
   authModes.testAuthModes,
   persistence.testRestartPersistence,
   infoCache.testInfoCacheCap,
