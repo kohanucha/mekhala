@@ -248,6 +248,16 @@ export async function testRefusedReqShapes() {
       throw new Error(`unexpected reason for a non-hex author: ${notHex}`);
     }
     console.log("✅ A REQ with a non-hex author is closed.");
+
+    // Storage holds JavaScript numbers. Sent as text so the value reaches the
+    // relay exactly; it used to be dropped from the save while the client got
+    // EOSE, and the subscription vanished after hibernation.
+    ws.send(`["REQ","big-until",{"kinds":[23194],"authors":["${author}"],"until":18446744073709551615}]`);
+    const bigUntil = await closedReason(ws, "big-until");
+    if (!bigUntil.endsWith("could not save subscription")) {
+      throw new Error(`unexpected reason for an until past 2^53: ${bigUntil}`);
+    }
+    console.log("✅ A REQ whose until storage cannot hold is closed.");
   } finally {
     ws.close();
   }

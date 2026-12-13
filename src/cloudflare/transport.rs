@@ -82,11 +82,16 @@ impl Storage for CloudflareStorage {
         entries: std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<(), crate::nostr::StorageError> {
         // See docs/put_multiple_raw.md for why we use put_multiple_raw + Object.
+        // A value that cannot be converted fails the whole put: skipping it
+        // would commit the other entries and lose this one without a word.
+        // An integer past 2^53 - 1 is one such value.
         let obj = Object::new();
         for (k, v) in &entries {
-            let key = JsValue::from(k.as_str());
-            if let Ok(val) = v.serialize(&Serializer::json_compatible()) {
-                let _ = Reflect::set(&obj, &key, &val);
+            let val = v
+                .serialize(&Serializer::json_compatible())
+                .map_err(|e| crate::nostr::StorageError::from(format!("'{k}': {e}")))?;
+            if !Reflect::set(&obj, &JsValue::from(k.as_str()), &val).unwrap_or(false) {
+                return Err(crate::nostr::StorageError::from(format!("'{k}': not set")));
             }
         }
         self.storage
