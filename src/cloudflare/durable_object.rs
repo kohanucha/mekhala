@@ -1,8 +1,8 @@
 use worker::{Env, Result, Stub};
 
-/// Returns a stub to the relay's Durable Object, optionally hinting the
-/// Cloudflare region to place it in (`REGION` values such as `apac`,
-/// `weur`, `wnam`).
+/// Returns a stub to the relay's Durable Object, hinting the region
+/// (`DO_REGION`) to place it in. Cloudflare reads the hint only when the
+/// object is first created; an existing object stays where it is.
 ///
 /// # Errors
 ///
