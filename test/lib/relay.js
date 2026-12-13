@@ -122,7 +122,8 @@ export async function withRelay(
   }
 
   const args = ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1"];
-  const defaults = { ...QUIET_LIMITS };
+  // Info lines on: several tests can observe the relay's work only in its log.
+  const defaults = { ...QUIET_LIMITS, LOG_INFO: 1 };
   for (const [key, value] of Object.entries({ ...defaults, ...vars })) {
     args.push("--var", `${key}:${value}`);
   }

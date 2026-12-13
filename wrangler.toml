@@ -36,6 +36,14 @@ EVENT_MAX_TAGS = "10"
 INFO_CACHE_MAX_UNPINNED = "1000"
 INFO_CACHE_TTL_SECONDS = "2592000"
 
+# Workers Logs: keep the relay's own log lines. Invocation logs stay off:
+# they record the request URL, which carries AUTH_RELAY_SECRET when set.
+[observability]
+enabled = true
+
+[observability.logs]
+invocation_logs = false
+
 [[durable_objects.bindings]]
 name = "MEKHALA_NWC_DO"
 class_name = "CloudflareTransport"

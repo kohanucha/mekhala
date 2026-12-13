@@ -45,3 +45,13 @@ fn test_u64_beyond_u32_is_kept() {
         (5_000_000_000, vec![])
     );
 }
+
+#[test]
+fn test_log_info_is_off_unless_set_on() {
+    assert!(!is_on(None));
+    assert!(!is_on(Some("")));
+    assert!(!is_on(Some("0")));
+    assert!(!is_on(Some("yes")));
+    assert!(is_on(Some("1")));
+    assert!(is_on(Some("true")));
+}

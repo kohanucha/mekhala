@@ -45,6 +45,9 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
   logs `public relay: AUTH_RELAY_SECRET is not set` when it starts, so a secret
   that was meant to be set shows up in the log
 - `DO_REGION` - optional: apac/weur/wnam (default: apac)
+- `LOG_INFO` - optional, default: off. `1` or `true` adds info and debug lines
+  to the log; without it only warnings and errors are written, so routine
+  lines cannot use up the Workers Logs daily quota. The test harness sets it.
 - `CONN_MAX_TOTAL` - optional, default: 100
 - `CONN_MAX_PER_IP` - optional, default: 5, `0` disables (see
   `docs/design/connection-admission.md`)

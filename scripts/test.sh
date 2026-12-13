@@ -111,6 +111,7 @@ npx wrangler dev --port $PORT --ip 127.0.0.1 --persist-to "$STATE_DIR" \
     --var CONN_MAX_PER_ASN:0 \
     --var CONN_IDLE_TIMEOUT_SECONDS:0 \
     --var CONN_SWEEP_SECONDS:0 \
+    --var LOG_INFO:1 \
     --var AUTH_RELAY_SECRET:test-secret > "$LOG_FILE" 2>&1 &
 WRANGLER_PID=$!
 
