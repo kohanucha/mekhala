@@ -20,6 +20,7 @@ This file is the only agent instruction file in the repository.
 | Format | `cargo fmt --all -- --check` | rustfmt defaults, no `rustfmt.toml`; CI fails on drift |
 | Integration tests | `./scripts/test.sh` | Full pipeline: test → build → wrangler → node |
 | All CI gates | `./scripts/ci-local.sh [gate ...]` | Every step of `pr.yml` plus mutants, one log per gate; keep in sync with the workflow |
+| Post-deploy smoke | `AUTH_RELAY_SECRET=<secret> node test/smoke.js <host>` | By hand after a deploy: NIP-11, private mode, an NWC round trip, and delivery after a silence long enough to hibernate |
 
 ## Build Requirements
 - `cargo install worker-build` (the toolchain installs itself from
