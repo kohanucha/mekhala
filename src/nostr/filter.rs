@@ -1,3 +1,4 @@
+use crate::nostr::event::is_allowed_kind;
 use crate::nostr::{Event, Limits};
 use serde::{Deserialize, Serialize};
 
@@ -106,10 +107,7 @@ impl Filter {
 
         if has_specific_narrowing {
             if let Some(kinds) = &self.kinds {
-                if kinds
-                    .iter()
-                    .any(|k| !matches!(k, 5 | 13194 | 23194..=23197))
-                {
+                if !kinds.iter().copied().all(is_allowed_kind) {
                     return false;
                 }
             }
@@ -119,10 +117,7 @@ impl Filter {
                 _ => return false,
             };
 
-            if kinds
-                .iter()
-                .any(|k| !matches!(k, 5 | 13194 | 23194..=23197))
-            {
+            if !kinds.iter().copied().all(is_allowed_kind) {
                 return false;
             }
 

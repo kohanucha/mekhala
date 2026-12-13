@@ -36,6 +36,9 @@ lints. The conventions they cannot check are in `docs/rust-style.md`; read it
 before writing Rust here.
 
 ## Required Env Vars
+A numeric variable whose value does not parse keeps its default, and the
+Durable Object logs `<NAME>: not a number, using its default` when it starts.
+
 - `AUTH_RELAY_SECRET` - optional password (set via Cloudflare dashboard). Set,
   the relay is private to `wss://host/<secret>` and any other path gets 404.
   Unset or empty, the relay is public at `wss://host/`, and the Durable Object

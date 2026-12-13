@@ -173,6 +173,9 @@ pub struct CloudflareTransport {
 impl DurableObject for CloudflareTransport {
     fn new(state: State, env: Env) -> Self {
         let config = CloudflareConfig::from_env(&env);
+        for name in &config.unparsed {
+            log_warn!("{}: not a number, using its default", name);
+        }
         if crate::auth::AccessPolicy::new(config.relay_secret.clone()).is_public() {
             log_warn!("public relay: AUTH_RELAY_SECRET is not set, anyone can connect");
         }
