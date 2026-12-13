@@ -8,6 +8,8 @@ export { connect, refused, closedWithin } from "./ws.js";
 export { wait } from "./poll.js";
 
 const projectRoot = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
+// The version pinned in test/package.json, not whichever `npx` finds first.
+const wrangler = path.join(projectRoot, "test/node_modules/.bin/wrangler");
 
 /**
  * Limits switched off by default so each scenario states exactly the gate it
@@ -121,7 +123,7 @@ export async function withRelay(
     throw new Error(`port ${port} is still held by another process`);
   }
 
-  const args = ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1"];
+  const args = ["dev", "--port", String(port), "--ip", "127.0.0.1"];
   // Info lines on: several tests can observe the relay's work only in its log.
   const defaults = { ...QUIET_LIMITS, LOG_INFO: 1 };
   for (const [key, value] of Object.entries({ ...defaults, ...vars })) {
@@ -133,9 +135,9 @@ export async function withRelay(
   args.push("--persist-to", persistTo);
 
   console.log(`Starting relay on port ${port} (${JSON.stringify(vars)})...`);
-  const server = spawn("npx", args, {
+  const server = spawn(wrangler, args, {
     cwd: projectRoot,
-    // Its own process group: `wrangler dev` runs as npx → node → workerd, and
+    // Its own process group: `wrangler dev` runs as node → workerd, and
     // signalling only the process that was spawned leaves the others behind
     // with the port still bound.
     detached: true,

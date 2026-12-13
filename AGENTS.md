@@ -15,7 +15,7 @@ This file is the only agent instruction file in the repository.
 | Action | Command | Notes |
 |--------|---------|-------|
 | Build WASM | `./scripts/build.sh` | Requires Rust + wasm32 target + worker-build |
-| Dev server | `npx wrangler dev` | Local on port 8787 |
+| Dev server | `test/node_modules/.bin/wrangler dev` | Local on port 8787; the pinned wrangler (`cd test && npm ci` first) |
 | Unit tests | `cargo test` | Rust-only tests |
 | Format | `cargo fmt --all -- --check` | rustfmt defaults, no `rustfmt.toml`; CI fails on drift |
 | Integration tests | `./scripts/test.sh` | Full pipeline: test → build → wrangler → node |
@@ -27,6 +27,8 @@ This file is the only agent instruction file in the repository.
   version when a different one is on the `PATH`; both workflows key their
   cache on that file. Bump the version there, not in the workflows. The
   toolchain installs itself from `rust-toolchain.toml`.
+- wrangler is pinned in `test/package.json`, which the integration tests
+  run, and in `wranglerVersion` of `build-and-deploy.yml`; bump both together.
 - Deploys run one at a time in push order (`concurrency: deploy` in
   `build-and-deploy.yml`), so an older commit cannot finish last and stay live.
 
