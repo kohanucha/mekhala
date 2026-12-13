@@ -157,7 +157,7 @@ struct IdCounterState {
 #[durable_object]
 /// Durable Object that carries the relay: every WebSocket connection is
 /// upgraded to this object, which routes client requests to the wallet
-/// and replies back. One object instance per region, named `"GLOBAL"`.
+/// and replies back. A single instance, named `"GLOBAL"`, serves every client.
 ///
 /// Holds the `NostrEngine` (relay logic, subscription registry, and
 /// state persistence), the live `ConnectionRegistry`, and the connection

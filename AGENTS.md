@@ -46,7 +46,9 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
   Unset or empty, the relay is public at `wss://host/`, and the Durable Object
   logs `public relay: AUTH_RELAY_SECRET is not set` when it starts, so a secret
   that was meant to be set shows up in the log
-- `DO_REGION` - optional: apac/weur/wnam (default: apac)
+- `DO_REGION` - optional: a Durable Object location hint such as `apac`,
+  `weur` or `wnam` (default: apac). It applies only when the `GLOBAL` object is
+  first created: changing it later does not move an existing object
 - `LOG_INFO` - optional, default: off. `1` or `true` adds info and debug lines
   to the log; without it only warnings and errors are written, so routine
   lines cannot use up the Workers Logs daily quota. The test harness sets it.
