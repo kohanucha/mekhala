@@ -61,8 +61,8 @@ Configurable via `wrangler.toml` or environment variables:
 | `SUB_MAX_ROUTING_KEYS` | `1000` | Max routing keys (`authors`/`#p`, `ids`, `#e` values) across all of a connection's subscriptions. |
 | `EVENT_MAX_TAGS` | `10` | Max tags on one event. |
 | `EVENT_MAX_CONTENT_BYTES` | `98304` | Max event `content` size in bytes. Covers the largest NIP-44 payload (87,472 base64 chars) plus the JSON envelope. |
-| `INFO_CACHE_MAX_EVENTS` | `1000` | Max cached wallet info events (each also costs an `infoid:` key, and each event is limited to 4 KiB); `0` disables. |
-| `INFO_CACHE_TTL_SECONDS` | `2592000` | How long a cached wallet info event is served, measured from its `created_at`; `0` disables. |
+| `INFO_CACHE_MAX_UNPINNED` | `1000` | Max cached wallet info events that no subscription waits on (each also costs an `infoid:` key, and each event is limited to 4 KiB); `0` disables. Events of wallets with a live subscription are kept regardless, one per subscription. Replaces `INFO_CACHE_MAX_EVENTS`. |
+| `INFO_CACHE_TTL_SECONDS` | `2592000` | How long an unpinned wallet info event is served, measured from its `created_at`; `0` disables. |
 
 ---
 

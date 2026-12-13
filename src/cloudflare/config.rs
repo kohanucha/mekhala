@@ -13,7 +13,7 @@ pub struct CloudflareConfig {
     pub idle_timeout_seconds: usize,
     pub connection_sweep_seconds: usize,
     pub evict_min_idle_seconds: usize,
-    pub max_info_events: usize,
+    pub max_unpinned_info_events: usize,
     pub info_ttl_seconds: u64,
     pub orphan_sweep_seconds: u64,
     pub wallet_region: Option<String>,
@@ -78,8 +78,10 @@ impl CloudflareConfig {
                     .map(|v| v.to_string()),
                 10,
             ),
-            max_info_events: Self::parse_opt(
-                env.var("INFO_CACHE_MAX_EVENTS").ok().map(|v| v.to_string()),
+            max_unpinned_info_events: Self::parse_opt(
+                env.var("INFO_CACHE_MAX_UNPINNED")
+                    .ok()
+                    .map(|v| v.to_string()),
                 1_000,
             ),
             info_ttl_seconds: Self::parse_opt_u64(

@@ -171,6 +171,11 @@ impl DurableObject for CloudflareTransport {
         if crate::cloudflare::auth::from_config(&config).is_public() {
             log_warn!("public relay: AUTH_RELAY_SECRET is not set, anyone can connect");
         }
+        if config.orphan_sweep_seconds == 0 {
+            log_warn!(
+                "CONN_ORPHAN_SWEEP_SECONDS=0: closed connections keep their info events pinned"
+            );
+        }
         let storage = CloudflareStorage {
             storage: state.storage(),
         };
@@ -179,7 +184,7 @@ impl DurableObject for CloudflareTransport {
             max_filters_per_req: config.max_filters_per_req,
             max_event_tags: config.max_event_tags,
             max_routing_keys_per_connection: config.max_routing_keys_per_connection,
-            max_info_events: config.max_info_events,
+            max_unpinned_info_events: config.max_unpinned_info_events,
             info_ttl_seconds: config.info_ttl_seconds,
             ..Limits::new(
                 config.max_content_length,
@@ -210,8 +215,10 @@ impl DurableObject for CloudflareTransport {
     async fn alarm(&self) -> Result<Response> {
         log_debug!("→ alarm handler invoked");
         self.sweep_idle_connections().await;
-        self.sweep_info_cache().await;
+        // Orphans first: a dead connection's stored subscriptions still pin
+        // info events until its `conn:` state is gone.
         self.sweep_orphaned_connections().await;
+        self.sweep_info_cache().await;
         self.rearm_sweep().await;
         Response::empty()
     }
@@ -338,7 +345,7 @@ impl CloudflareTransport {
         }
 
         let config = &self.config;
-        if config.info_ttl_seconds == 0 && config.max_info_events == 0 {
+        if config.info_ttl_seconds == 0 && config.max_unpinned_info_events == 0 {
             return;
         }
         let removed = engine.prune_info_cache().await;

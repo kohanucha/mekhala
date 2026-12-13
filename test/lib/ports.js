@@ -17,4 +17,5 @@ export const PORTS = {
   authModes: 8804,
   forgedIdentity: 8805,
   evictionOrder: 8806,
+  infoCachePin: 8807,
 };
