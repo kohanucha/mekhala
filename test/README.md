@@ -5,6 +5,7 @@ Run it with `./scripts/test.sh`: unit tests, WASM build, a shared `wrangler dev`
 ```
 test/
   run-all.js        the ordered test list: SHARED, then PRIVATE (local only)
+  smoke.js          post-deploy check of the live relay, run by hand
   lib/              env.js, relay.js (withRelay), ws.js, poll.js, assert.js,
                     nostr.js, ports.js
   suites/shared/    tests against the relay named on the command line
@@ -37,6 +38,17 @@ test/
   every start. Each relay gets a fresh temporary state directory unless the
   scenario passes `persistTo` (`withStateDir` makes one to share across
   restarts).
+- **Smoke test** (`smoke.js`): run by hand after a deploy,
+  `AUTH_RELAY_SECRET=<secret> node test/smoke.js <host>`. Local workerd does
+  not enforce the storage batch limit, does not hibernate a Durable Object
+  that still holds sockets, and has no custom domain or deployed secret, so
+  only the live relay can show those work. It checks NIP-11, that the root
+  path answers 404 when a secret is set, an `@getalby/sdk` `get_info` round
+  trip, and that a raw connection with a subscription still receives a
+  request after `SMOKE_IDLE_SECONDS` (default 30) of silence. It opens three
+  connections from your IP and deletes the info event it published. The run
+  over `run-all.js` against a remote host is not a substitute: it publishes
+  many events and pushes on the limits.
 - `test/lib/`: the helpers every file shares — `assert.js` (`check`),
   `poll.js` (`wait`, `until` with a deadline), `ws.js` (`connect`, `refused`,
   `closedWithin`, `waitForMessage`, `publish`, `query`, `waitForEose`,
