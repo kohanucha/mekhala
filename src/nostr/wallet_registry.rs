@@ -923,23 +923,13 @@ impl<S: Storage> WalletRegistry<S> {
         Some(event)
     }
 
-    /// Drops unpinned cached info events that are too old or that no longer
-    /// fit under `max_unpinned_info_events`; returns how many events were
-    /// removed.
-    ///
-    /// The idle sweep calls this so the cache self-cleans while the object is
-    /// awake, instead of depending on someone reading a stale key.
-    pub async fn prune_info_cache(&mut self) -> usize {
-        self.trim_info_cache().await
-    }
-
     /// One pass over the cached info events: drop unreadable values, oversized
     /// events and expired unpinned events, then evict the oldest unpinned
     /// events beyond the cap. Pinned events are kept whatever their age.
     ///
     /// Eviction frees a tenth of the cap at a time, so a burst of publishes
     /// pays for one enumeration per eviction rather than one per publish.
-    async fn trim_info_cache(&mut self) -> usize {
+    pub async fn trim_info_cache(&mut self) -> usize {
         let ttl = self.limits.info_ttl_seconds;
         let max = self.limits.max_unpinned_info_events;
         if ttl == 0 && max == 0 {

@@ -348,7 +348,7 @@ impl<S: Storage> NostrEngine<S> {
     /// cap; returns how many were removed. The idle sweep calls this so the
     /// cache cleans itself up while the object is awake.
     pub async fn prune_info_cache(&mut self) -> usize {
-        self.registry.prune_info_cache().await
+        self.registry.trim_info_cache().await
     }
 
     /// Whether the alarm's info cache sweep is due (see
