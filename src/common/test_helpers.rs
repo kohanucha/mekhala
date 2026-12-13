@@ -75,6 +75,20 @@ impl MockStorage {
     }
 }
 
+/// Whether `value` holds an integer a JavaScript number cannot represent.
+fn has_unsafe_integer(value: &Value) -> bool {
+    const MAX_SAFE: u64 = (1 << 53) - 1;
+    match value {
+        Value::Number(n) => {
+            n.as_u64().is_some_and(|x| x > MAX_SAFE)
+                || n.as_i64().is_some_and(|x| x.unsigned_abs() > MAX_SAFE)
+        }
+        Value::Array(items) => items.iter().any(has_unsafe_integer),
+        Value::Object(map) => map.values().any(has_unsafe_integer),
+        _ => false,
+    }
+}
+
 #[async_trait(?Send)]
 impl Storage for MockStorage {
     async fn get(&self, key: &str) -> Result<Option<Value>, crate::nostr::StorageError> {
@@ -91,6 +105,16 @@ impl Storage for MockStorage {
             return Err(crate::nostr::StorageError::from(
                 "too many entries in one put",
             ));
+        }
+        // Durable Object storage takes JavaScript numbers, so production
+        // refuses an integer it cannot hold exactly.
+        if let Some(key) = entries
+            .iter()
+            .find_map(|(k, v)| has_unsafe_integer(v).then_some(k))
+        {
+            return Err(crate::nostr::StorageError::from(format!(
+                "'{key}': integer beyond 2^53 - 1"
+            )));
         }
         let mut data = self.data.lock().unwrap();
         for (k, v) in entries {

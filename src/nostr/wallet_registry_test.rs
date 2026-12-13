@@ -3222,6 +3222,27 @@ fn test_failed_save_leaves_storage_as_it_was() {
     });
 }
 
+/// Storage cannot hold an integer past 2^53 - 1, so a filter with one is
+/// refused and nothing of it is stored.
+#[test]
+fn test_filter_with_unsafe_integer_is_refused_and_not_stored() {
+    futures::executor::block_on(async {
+        let storage = MockStorage::new();
+        let data = storage.data.clone();
+        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
+        let mut filters = hex_authors(std::iter::once("wallet".to_string()));
+        filters[0].until = Some(9_007_199_254_740_992);
+
+        assert!(registry.subscribe(1, "big".into(), filters).await.is_err());
+
+        assert!(!has_subscription(&registry, 1, "big"));
+        assert_eq!(
+            data.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
+            Vec::<String>::new()
+        );
+    });
+}
+
 /// State of exactly `MAX_CONN_STATE_BYTES` is accepted; one byte more is not.
 #[test]
 fn test_subscription_state_size_cap_boundary() {
