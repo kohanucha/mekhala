@@ -256,8 +256,7 @@ impl DurableObject for CloudflareTransport {
             }
 
             let mut engine = self.engine.lock().await;
-            let Some(connection_id) = self.wake_up_with_handler(&websocket, &mut engine).await
-            else {
+            let Some(connection_id) = self.wake_up(&websocket) else {
                 log_error!("connection not found for incoming message, sending reconnect notice");
                 let _ = websocket.send_with_str(
                     crate::nostr::RelayMessage::Notice("connection lost: please reconnect".into())
@@ -378,20 +377,13 @@ impl CloudflareTransport {
         Some(block.first)
     }
 
-    async fn wake_up_with_handler(
-        &self,
-        ws: &WebSocket,
-        engine: &mut NostrEngine<CloudflareStorage>,
-    ) -> Option<u32> {
+    /// Records activity on a socket that may have been hibernating; returns its
+    /// connection id.
+    fn wake_up(&self, ws: &WebSocket) -> Option<u32> {
         let Some(id) = self.connections.borrow().identify(ws) else {
             log_warn!("wake_up: identify failed for ws");
             return None;
         };
-
-        // A failed load is caught again by `subscribe`, which refuses to save.
-        if let Err(e) = engine.load(id).await {
-            log_error!("wake_up: conn={} state unreadable: {}", id, e);
-        }
 
         self.connections
             .borrow_mut()

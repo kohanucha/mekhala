@@ -24,10 +24,10 @@ check, all inside the one Durable Object every connection of a region shares.
 Without a budget, one client could keep that object busy and starve everyone
 else. Two smaller rules go with it:
 
-- A `CLOSE` for a subscription the connection does not have returns before
-  touching storage (`WalletRegistry::unsubscribe` checks
-  `WalletIndex::has_subscription` first), so repeating it costs only the
-  budget unit, not a write of `conn:<id>`.
+- A `CLOSE` for a subscription the connection does not have writes nothing
+  (`WalletRegistry::unsubscribe` checks `WalletIndex::has_subscription`
+  first). It costs the budget unit, and one read of `conn:<id>` when no
+  subscription of the connection is in memory.
 - A refused frame is not counted, so a client that backs off keeps the rest of
   its window.
 

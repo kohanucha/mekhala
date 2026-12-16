@@ -675,7 +675,7 @@ fn test_internal_rpc_session_terminate_leaves_no_state() {
             "terminated session leaked persisted state: {keys:?}"
         );
         assert!(
-            !engine.load(42).await.unwrap(),
+            !engine.registry.load(42).await.unwrap(),
             "terminated session must not restore"
         );
     });
@@ -708,7 +708,7 @@ fn test_close_prunes_internal_rpc_indexes() {
             keys.is_empty(),
             "CLOSE left persisted state behind: {keys:?}"
         );
-        assert!(!engine.load(7).await.unwrap());
+        assert!(!engine.registry.load(7).await.unwrap());
     });
 }
 
@@ -1164,7 +1164,7 @@ fn test_engine_subscribe_then_load() {
             .subscribe(9, "sub1".into(), filters)
             .await
             .unwrap();
-        assert!(engine.load(9).await.unwrap());
+        assert!(engine.registry.load(9).await.unwrap());
 
         let responses = route_verified(
             &mut engine,
@@ -1247,17 +1247,6 @@ fn test_kind_5_deletion_with_unrelated_k_tag() {
         engine.registry.info.apply_deletion(&deletion).await;
 
         assert!(has_info(&mut engine, "alice").await);
-    });
-}
-
-#[test]
-fn test_engine_load_unknown_connection_is_false() {
-    futures::executor::block_on(async {
-        let mut engine = new_test_engine();
-        assert!(
-            !engine.load(4242).await.unwrap(),
-            "a connection that was never persisted cannot be loaded"
-        );
     });
 }
 

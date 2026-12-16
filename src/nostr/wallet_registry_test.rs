@@ -2216,6 +2216,60 @@ fn test_on_terminate_without_a_load_removes_every_routing_key() {
     });
 }
 
+/// A `CLOSE` may be the first frame after hibernation; a caller need not load
+/// the connection for it to take effect.
+#[test]
+fn test_unsubscribe_without_a_load_ends_the_stored_subscription() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        for name in ["ended", "kept"] {
+            registry
+                .subscribe(1, name.into(), authors_of(&[name]))
+                .await
+                .unwrap();
+        }
+        let mut registry = simulate_hibernation(&registry.storage).await;
+
+        registry.unsubscribe(1, "ended".into()).await;
+
+        assert_eq!(
+            woken_by(&mut registry, &hex_pk("ended")).await,
+            Vec::<u32>::new()
+        );
+        assert_eq!(woken_by(&mut registry, &hex_pk("kept")).await, [1]);
+        let data = registry.storage.data.lock().unwrap();
+        assert!(!data.contains_key(&format!("pk:{}", hex_pk("ended"))));
+        let state = data["conn:1"].to_string();
+        assert!(
+            !state.contains("ended") && state.contains("kept"),
+            "{state}"
+        );
+    });
+}
+
+/// Saving without the stored subscriptions would overwrite them, so a `CLOSE`
+/// on an unreadable connection changes nothing.
+#[test]
+fn test_unsubscribe_keeps_an_unreadable_connection() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let before = registry.storage.data.lock().unwrap().clone();
+        let (mut registry, fail) =
+            woken_with_failing_reads(&registry.storage, "conn:", test_limits());
+
+        registry.unsubscribe(1, "s".into()).await;
+        assert_eq!(*registry.storage.inner.data.lock().unwrap(), before);
+
+        fail.set(false);
+        registry.unsubscribe(1, "s".into()).await;
+        assert_eq!(registry.storage.inner.data.lock().unwrap().len(), 0);
+    });
+}
+
 /// Deleting `conn:` without knowing its routing keys would leave the id in
 /// them, so an unreadable connection is kept whole for the orphan sweep.
 #[test]
