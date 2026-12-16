@@ -21,6 +21,18 @@ const INFO_LIST_PAGE_SIZE: usize = 128;
 /// [`MAX_CONN_STATE_BYTES`](super::limits::MAX_CONN_STATE_BYTES), so a page stays near 2 MiB at most.
 const CONN_LIST_PAGE_SIZE: usize = 32;
 
+/// What became of an info event given to [`WalletInfoCache::cache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheOutcome {
+    /// It is the author's cached event now, or already was.
+    Current,
+    /// A newer event of the author is cached. This one is out of date and
+    /// must not reach subscribers.
+    Superseded,
+    /// Storage failed, so it was not saved.
+    Failed,
+}
+
 /// What trimming needs from a cached info event, without its content.
 struct InfoSummary {
     pubkey: String,
@@ -172,10 +184,8 @@ impl<S: Storage> WalletInfoCache<S> {
     /// does not treat them as a discovery path. A `#p`-only `REQ` therefore
     /// only matches an event whose author is that pubkey.
     ///
-    /// Returns `false` when a newer event of the author is cached: this one is
-    /// out of date and must not reach subscribers. A failed read or write
-    /// returns `true`, since nothing says the event is old.
-    pub async fn cache(&mut self, event: Event) -> bool {
+    /// The storage error of a failure goes to the log only.
+    pub async fn cache(&mut self, event: Event) -> CacheOutcome {
         log_debug!("persist info: pk={}", short(&event.pubkey, 8));
 
         // The author has at most one info event. A republish must drop the
@@ -188,14 +198,18 @@ impl<S: Storage> WalletInfoCache<S> {
                 Err(e) => {
                     // Without the previous event, an older one could replace it.
                     log_error!("info not cached, previous unreadable: {}", e);
-                    return true;
+                    return CacheOutcome::Failed;
                 }
             },
         };
 
         if let Some(previous) = previous.as_ref().filter(|old| !replaces(&event, old)) {
             log_debug!("info ignored: not newer than the cached event");
-            return previous.id == event.id;
+            return if previous.id == event.id {
+                CacheOutcome::Current
+            } else {
+                CacheOutcome::Superseded
+            };
         }
 
         let mut entries = HashMap::new();
@@ -215,7 +229,7 @@ impl<S: Storage> WalletInfoCache<S> {
                 short(&event.pubkey, 8),
                 e
             );
-            return true;
+            return CacheOutcome::Failed;
         }
         if let Some(previous) = &previous {
             self.storage
@@ -239,7 +253,7 @@ impl<S: Storage> WalletInfoCache<S> {
         if max > 0 && self.count.is_none_or(|count| count > limit) {
             self.trim().await;
         }
-        true
+        CacheOutcome::Current
     }
 
     /// Records that one more info event is cached, when the count is known.

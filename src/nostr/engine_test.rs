@@ -34,7 +34,7 @@ async fn route_verified(
         id,
         RelayMessage::Ok(event.id.clone(), true, String::new()),
     )];
-    responses.extend(engine.route_verified_event(event).await);
+    responses.extend(engine.route_verified_event(event).await.unwrap());
     responses
 }
 
@@ -584,7 +584,10 @@ fn test_route_verified_event_with_info_kind() {
             sig: "sig1".into(),
         };
 
-        let _ = engine.route_verified_event(info_event.clone()).await;
+        let _ = engine
+            .route_verified_event(info_event.clone())
+            .await
+            .unwrap();
         // route_verified_event does NOT send OK (caller's job) — just caches + routes
         // Verify info was cached
         assert!(has_info(&mut engine, "alice").await);
@@ -931,7 +934,7 @@ fn test_route_verified_event_deletion_removes_cached_info() {
         engine.registry.info.cache(info.clone()).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id, vec![])], "");
-        let responses = engine.route_verified_event(deletion).await;
+        let responses = engine.route_verified_event(deletion).await.unwrap();
 
         assert!(!responses.iter().any(|r| matches!(
             r,
@@ -993,7 +996,7 @@ fn test_route_verified_event_delivers_to_subscriber() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(event).await;
+        let responses = engine.route_verified_event(event).await.unwrap();
 
         assert!(
             responses.iter().any(|r| matches!(
@@ -1028,7 +1031,7 @@ fn test_route_verified_event_wakes_hibernated_subscriber() {
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
-        let responses = engine.route_verified_event(event).await;
+        let responses = engine.route_verified_event(event).await.unwrap();
 
         assert!(
             matches!(
@@ -1449,7 +1452,7 @@ fn test_route_delivers_to_every_subscribed_connection() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(event).await;
+        let responses = engine.route_verified_event(event).await.unwrap();
 
         let mut recipients: Vec<(u32, String)> = responses
             .iter()
@@ -1490,7 +1493,7 @@ fn test_route_delivers_to_same_sub_id_on_two_connections() {
 
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let event_id = event.id.clone();
-        let responses = engine.route_verified_event(event).await;
+        let responses = engine.route_verified_event(event).await.unwrap();
 
         let mut recipients: Vec<u32> = responses
             .iter()
@@ -2233,5 +2236,63 @@ fn test_kind_5_deletion_by_address_removes_only_what_it_names() {
             route_verified(&mut engine, 1, deletion).await;
             assert_eq!(has_info(&mut engine, &wallet).await, kept, "{label}");
         }
+    });
+}
+
+/// A wallet told `OK true` has no reason to send its info event again, and an
+/// app could not find it until it did.
+#[test]
+fn test_info_event_that_was_not_saved_is_answered_with_an_error() {
+    futures::executor::block_on(async {
+        let storage = crate::common::storage_doubles::PartialFailure {
+            inner: MockStorage::new(),
+            fail_conn_put: std::rc::Rc::new(None.into()),
+        };
+        let fail_put = std::rc::Rc::clone(&storage.fail_conn_put);
+        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+        let pk = crate::common::test_helpers::TEST_WALLET_PK;
+        let req = serde_json::json!(["REQ", "live", {"kinds": [13194], "authors": [pk]}]);
+        engine.handle_frame(2, &req.to_string()).await;
+        let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        let frame = serde_json::json!(["EVENT", info]).to_string();
+
+        // `Some(false)` fails every put but the one holding `conn:`.
+        fail_put.set(Some(false));
+        let responses = engine.handle_frame(1, &frame).await;
+        let error = (false, "error: could not save info event".to_string());
+        assert_eq!(ok_response(&responses), error);
+        assert_eq!(responses.len(), 1, "a refused event must not be routed");
+
+        fail_put.set(None);
+        let responses = engine.handle_frame(1, &frame).await;
+        assert_eq!(ok_response(&responses), (true, String::new()));
+        assert_eq!(delivered(&responses, 2), ["pay_invoice"]);
+        assert!(engine.registry.info.get(pk).await.is_some());
+    });
+}
+
+/// With the cached event unreadable nothing tells whether this one is older,
+/// so it is refused too, not stored or routed.
+#[test]
+fn test_info_event_is_refused_while_the_cached_one_cannot_be_read() {
+    futures::executor::block_on(async {
+        let storage = crate::common::storage_doubles::ReadFailure {
+            inner: MockStorage::new(),
+            fail_reads: std::rc::Rc::new(true.into()),
+            prefix: "info:",
+        };
+        let fail_reads = std::rc::Rc::clone(&storage.fail_reads);
+        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+        let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        let frame = serde_json::json!(["EVENT", info]).to_string();
+
+        let responses = engine.handle_frame(1, &frame).await;
+        let error = (false, "error: could not save info event".to_string());
+        assert_eq!(ok_response(&responses), error);
+        assert_eq!(responses.len(), 1);
+
+        fail_reads.set(false);
+        let responses = engine.handle_frame(1, &frame).await;
+        assert_eq!(ok_response(&responses), (true, String::new()));
     });
 }
