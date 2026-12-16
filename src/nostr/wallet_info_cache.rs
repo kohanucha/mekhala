@@ -108,32 +108,30 @@ impl<S: Storage> WalletInfoCache<S> {
         self.pinned_authors = None;
     }
 
-    /// Applies a kind `5` deletion to the info event of its author: by event
-    /// id when it has `e` tags, otherwise when an `a` or `k` tag names it or
-    /// the deletion has neither.
+    /// Applies a kind `5` deletion to the info event of its author: by the ids
+    /// in `e` tags and by an `a` tag that names it. Without `e` tags, a `k` tag
+    /// names it too, and so does a deletion with none of the three.
     pub async fn apply_deletion(&mut self, deletion: &Event) {
         let author = &deletion.pubkey;
         let event_ids: Vec<&str> = deletion.tags.iter().filter_map(Tag::event_id).collect();
+        let kinds: Vec<u64> = deletion.tags.iter().filter_map(Tag::kind_value).collect();
+        let addresses: Vec<&str> = deletion.tags.iter().filter_map(Tag::address).collect();
 
-        if event_ids.is_empty() {
-            let kinds: Vec<u64> = deletion.tags.iter().filter_map(Tag::kind_value).collect();
-            let addresses: Vec<&str> = deletion.tags.iter().filter_map(Tag::address).collect();
-            let info_address = format!("13194:{author}");
-            if kinds.contains(&13194)
-                || addresses
-                    .iter()
-                    .any(|address| address.trim_end_matches(':') == info_address)
-                || (kinds.is_empty() && addresses.is_empty())
-            {
-                // NIP-09: only versions up to the deletion's `created_at`, so a
-                // replayed old deletion cannot remove a later info event.
-                let cached = self.get(author).await;
-                if cached.is_some_and(|info| info.created_at <= deletion.created_at) {
-                    log_info!("info deleted for author: pk={}", short(author, 8));
-                    self.delete(author).await;
-                }
+        let info_address = format!("13194:{author}");
+        let named_by_address = addresses
+            .iter()
+            .any(|address| address.trim_end_matches(':') == info_address);
+        // Next to `e` tags, `k` only says which kinds the ids have.
+        let named_without_id = event_ids.is_empty()
+            && (kinds.contains(&13194) || (kinds.is_empty() && addresses.is_empty()));
+        if named_by_address || named_without_id {
+            // NIP-09: only versions up to the deletion's `created_at`, so a
+            // replayed old deletion cannot remove a later info event.
+            let cached = self.get(author).await;
+            if cached.is_some_and(|info| info.created_at <= deletion.created_at) {
+                log_info!("info deleted for author: pk={}", short(author, 8));
+                self.delete(author).await;
             }
-            return;
         }
 
         for event_id in event_ids {
