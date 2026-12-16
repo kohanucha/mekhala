@@ -89,6 +89,18 @@ fn test_admit_rejects_when_network_is_at_capacity() {
 }
 
 #[test]
+fn test_admit_checks_the_network_before_the_address() {
+    // A full address may close one of its own connections to get in; closing
+    // ones count for the network, which is what stops them piling up.
+    let existing = vec![attachment(1, Some("ip-a"), Some(64512))];
+    let candidate = attachment(2, Some("ip-a"), Some(64512));
+    assert_eq!(
+        admit(&existing, existing.len(), &candidate, &limits(10, 1, 1)),
+        Admission::AsnAtCapacity
+    );
+}
+
+#[test]
 fn test_admit_reports_full_relay() {
     let existing = vec![attachment(1, Some("ip-a"), Some(1))];
     let candidate = attachment(2, Some("ip-b"), Some(2));

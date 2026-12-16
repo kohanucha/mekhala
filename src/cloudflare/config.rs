@@ -48,7 +48,7 @@ impl CloudflareConfig {
                 &mut unparsed,
             ),
             max_connections: parse_var(&read, "CONN_MAX_TOTAL", 100, &mut unparsed),
-            max_connections_per_ip: parse_var(&read, "CONN_MAX_PER_IP", 5, &mut unparsed),
+            max_connections_per_ip: parse_var(&read, "CONN_MAX_PER_IP", 10, &mut unparsed),
             max_connections_per_asn: parse_var(&read, "CONN_MAX_PER_ASN", 20, &mut unparsed),
             idle_timeout_seconds: parse_var(&read, "CONN_IDLE_TIMEOUT_SECONDS", 120, &mut unparsed),
             connection_sweep_seconds: parse_var(&read, "CONN_SWEEP_SECONDS", 60, &mut unparsed),

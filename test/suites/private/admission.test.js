@@ -47,6 +47,11 @@ export async function testPerAddressLimits() {
 
     const first = await connect(wsURL, addressA);
     const second = await connect(wsURL, addressA);
+    // Subscribed, so neither can be closed to make room.
+    for (const ws of [first, second]) {
+      ws.send(JSON.stringify(["REQ", "held", WALLET_FILTER]));
+      await waitForEose(ws, "held");
+    }
     check(
       await refused(wsURL, addressA),
       "a third connection from one address should have been refused",
@@ -72,6 +77,49 @@ export async function testPerAddressLimits() {
     );
     again.close();
     console.log("✅ Limits release when the connections close.");
+  });
+}
+
+/**
+ * Alby Go leaves its old connection open on every wallet switch. Those hold no
+ * subscription, so a full address gives up one of them instead of refusing.
+ */
+export async function testFullAddressClosesItsIdleConnection() {
+  console.log("\n--- Testing that a full address closes its own idle connection ---");
+
+  // The relay-wide minimum is out of reach, so only the address rule can act.
+  const vars = { CONN_MAX_PER_IP: 3, CONN_EVICT_MIN_IDLE_SECONDS: 3600 };
+
+  await withRelay({ port: PORTS.addressReclaim, vars }, async ({ wsURL }) => {
+    const home = { "CF-Connecting-IP": "203.0.113.30" };
+    const neighbour = await connect(wsURL, { "CF-Connecting-IP": "203.0.113.31" });
+    const hub = await connect(wsURL, home);
+    hub.send(JSON.stringify(["REQ", "hub", WALLET_FILTER]));
+    await waitForEose(hub, "hub");
+    const older = await connect(wsURL, home);
+    await wait(2000);
+    const newer = await connect(wsURL, home);
+    check(
+      older.readyState === WebSocket.OPEN,
+      "an address below its limit must keep its idle connections",
+    );
+    await wait(3500);
+
+    const first = await connect(wsURL, home);
+    check(await closedWithin(older, 3000), "the longest-idle connection should have been closed");
+    check(newer.readyState === WebSocket.OPEN, "only one connection should be closed per newcomer");
+
+    const second = await connect(wsURL, home);
+    check(await closedWithin(newer, 3000), "the next newcomer should take the other idle slot");
+    check(
+      await refused(wsURL, home),
+      "with only a subscribed and fresh connections left, the address must be refused",
+    );
+    check(hub.readyState === WebSocket.OPEN, "a subscribed connection must never be closed");
+    check(neighbour.readyState === WebSocket.OPEN, "another address must not be touched");
+    console.log("✅ A full address gave up its idle connections, oldest first, and nothing else.");
+
+    for (const ws of [neighbour, hub, first, second]) ws.close();
   });
 }
 

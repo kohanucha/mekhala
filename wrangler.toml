@@ -15,7 +15,7 @@ DO_REGION = "apac"
 
 # CONN: connections, admission and sweeps
 CONN_MAX_TOTAL = "100"
-CONN_MAX_PER_IP = "5"
+CONN_MAX_PER_IP = "10"
 CONN_MAX_PER_ASN = "20"
 CONN_IDLE_TIMEOUT_SECONDS = "120"
 CONN_SWEEP_SECONDS = "60"

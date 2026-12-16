@@ -95,7 +95,7 @@ at startup.
 Cost at the default limits, with every event at the 4 KiB ceiling: 1,000
 unpinned plus 10,000 pinned events is about 44 MiB, and a trim reads 11,000
 `info:` rows (86 pages) plus 100 `conn:` rows. Reaching that needs every
-connection slot (at least 20 addresses across 5 networks) holding 100
+connection slot (at least 10 addresses across 5 networks) holding 100
 subscriptions; real info events are under 1 KiB.
 
 Kind 13194 is replaceable (NIP-01), so `cache` only replaces the cached
