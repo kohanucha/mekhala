@@ -1,6 +1,7 @@
 use crate::nostr::{Event, Filter};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use std::rc::Rc;
 
 /// A fully validated NIP-01 client message after [`ClientMessage::from_json`].
 #[derive(Debug, Clone)]
@@ -92,8 +93,9 @@ impl ClientMessage {
 pub enum RelayMessage {
     /// `OK` — acknowledgment of an accepted/rejected event.
     Ok(String, bool, String),
-    /// `EVENT` — an event delivered for a subscription.
-    Event(String, crate::nostr::Event),
+    /// `EVENT` — an event delivered for a subscription. Shared, because one
+    /// event may go to many subscriptions.
+    Event(String, Rc<Event>),
     /// `EOSE` — end of stored events for a subscription.
     Eose(String),
     /// `NOTICE` — human-readable relay notice.
@@ -107,7 +109,9 @@ impl RelayMessage {
     pub fn to_json(&self) -> String {
         match self {
             Self::Ok(id, ok, msg) => serde_json::json!(["OK", id, ok, msg]).to_string(),
-            Self::Event(sub_id, event) => serde_json::json!(["EVENT", sub_id, event]).to_string(),
+            Self::Event(sub_id, event) => {
+                serde_json::json!(["EVENT", sub_id, event.as_ref()]).to_string()
+            }
             Self::Eose(sub_id) => serde_json::json!(["EOSE", sub_id]).to_string(),
             Self::Notice(msg) => serde_json::json!(["NOTICE", msg]).to_string(),
             Self::Closed(sub_id, msg) => serde_json::json!(["CLOSED", sub_id, msg]).to_string(),

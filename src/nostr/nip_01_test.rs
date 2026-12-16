@@ -54,7 +54,7 @@ fn test_relay_message_event_serialization() {
         content: "test content".into(),
         sig: "test_sig".into(),
     };
-    let msg = RelayMessage::Event("sub1".into(), event);
+    let msg = RelayMessage::Event("sub1".into(), event.into());
     let json = msg.to_json();
     assert!(json.starts_with(r#"["EVENT","sub1","#));
 }
@@ -70,7 +70,7 @@ fn test_event_log_summary_leaves_out_the_payload() {
         content: "ciphertext".into(),
         sig: "9".repeat(128),
     };
-    let summary = RelayMessage::Event("a-long-subscription-id".into(), event).log_summary();
+    let summary = RelayMessage::Event("a-long-subscription-id".into(), event.into()).log_summary();
     assert_eq!(summary, "EVENT sub=a-long-subscript kind=23195 id=1a2b3c4d");
 }
 
