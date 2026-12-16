@@ -1668,53 +1668,105 @@ fn test_engine_has_subscriptions_tracks_req_and_close() {
     });
 }
 
+type StoredData =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>>;
+
+/// An engine whose info events expire after a minute, and its stored data.
+fn engine_with_short_ttl() -> (NostrEngine<MockStorage>, StoredData) {
+    let storage = MockStorage::new();
+    let data = storage.data.clone();
+    let limits = Limits {
+        info_ttl_seconds: 60,
+        ..test_limits()
+    };
+    (
+        NostrEngine::new_with_storage(storage, limits, test_now),
+        data,
+    )
+}
+
+async fn cache_expired_info(engine: &mut NostrEngine<MockStorage>, wallet: &str) {
+    let event = Event {
+        id: format!("info-{wallet}"),
+        pubkey: hex_key(wallet),
+        created_at: test_now() - 61,
+        kind: 13194,
+        tags: vec![],
+        content: String::new(),
+        sig: "sig".into(),
+    };
+    engine.process_info_event(event).await;
+}
+
+/// Read from storage: `get_info` would itself drop an expired event.
+fn stores(data: &StoredData, key: &str) -> bool {
+    data.lock().unwrap().contains_key(key)
+}
+
+/// A dead connection pins its wallet's info event until its state is removed,
+/// so the trim must come after the orphan sweep to expire it in one run.
 #[test]
-fn test_engine_prune_info_cache_removes_expired_events() {
+fn test_maintenance_removes_orphans_before_it_trims() {
     futures::executor::block_on(async {
-        set_test_time(1_000_000);
-        let limits = Limits {
-            info_ttl_seconds: 60,
-            ..test_limits()
-        };
-        let mut engine = NostrEngine::new_with_storage(MockStorage::new(), limits, test_now);
-
-        engine
-            .process_info_event(Event {
-                id: "info1".into(),
-                pubkey: "wallet".into(),
-                created_at: 999_980,
-                kind: 13194,
-                tags: vec![],
-                content: String::new(),
-                sig: "sig".into(),
-            })
-            .await;
-        assert!(has_info(&mut engine, "wallet").await);
-
-        set_test_time(1_000_100);
-        assert_eq!(engine.prune_info_cache().await, 1);
-        assert!(!has_info(&mut engine, "wallet").await);
-        assert_eq!(engine.prune_info_cache().await, 0, "nothing left to remove");
-
         set_test_time(1_700_000_000);
+        let (mut engine, data) = engine_with_short_ttl();
+        engine
+            .handle_req(1, "s".into(), vec![author_filter("wallet")])
+            .await;
+        cache_expired_info(&mut engine, "wallet").await;
+        let info_key = format!("info:{}", hex_key("wallet"));
+
+        let live = HashSet::from([1]);
+        assert_eq!(engine.run_maintenance(&live, 3600, 0).await, 0);
+        assert!(stores(&data, &info_key), "pinned by a live connection");
+
+        set_test_time(1_700_003_600);
+        assert_eq!(engine.run_maintenance(&HashSet::new(), 3600, 0).await, 1);
+        assert!(!stores(&data, "conn:1"));
+        assert!(!stores(&data, &info_key));
     });
 }
 
 #[test]
-fn test_engine_prune_orphaned_connections_reports_the_count() {
+fn test_maintenance_trims_once_per_info_interval() {
     futures::executor::block_on(async {
         set_test_time(1_700_000_000);
-        let mut engine = new_test_engine();
-        let filter = Filter {
-            kinds: Some(vec![23194]),
-            authors: Some(vec![hex_key("alice")]),
-            ..Default::default()
-        };
-        engine.handle_req(1, "s".into(), vec![filter]).await;
+        let (mut engine, data) = engine_with_short_ttl();
+        let live = HashSet::new();
+        let first = format!("info:{}", hex_key("first"));
+        let second = format!("info:{}", hex_key("second"));
 
-        let none_live = std::collections::HashSet::new();
-        assert_eq!(engine.prune_orphaned_connections(&none_live, 3600).await, 1);
-        assert_eq!(engine.prune_orphaned_connections(&none_live, 3600).await, 0);
+        cache_expired_info(&mut engine, "first").await;
+        engine.run_maintenance(&live, 0, 3600).await;
+        assert!(!stores(&data, &first));
+
+        cache_expired_info(&mut engine, "second").await;
+        set_test_time(1_700_003_599);
+        engine.run_maintenance(&live, 0, 3600).await;
+        assert!(stores(&data, &second), "one second early");
+
+        set_test_time(1_700_003_600);
+        engine.run_maintenance(&live, 0, 3600).await;
+        assert!(!stores(&data, &second));
+    });
+}
+
+/// 0 means "never" for the orphan sweep and "every time" for the trim.
+#[test]
+fn test_maintenance_zero_intervals() {
+    futures::executor::block_on(async {
+        set_test_time(1_700_000_000);
+        let (mut engine, data) = engine_with_short_ttl();
+        engine
+            .handle_req(1, "s".into(), vec![author_filter("other")])
+            .await;
+
+        for wallet in ["first", "second"] {
+            cache_expired_info(&mut engine, wallet).await;
+            assert_eq!(engine.run_maintenance(&HashSet::new(), 0, 0).await, 0);
+            assert!(!stores(&data, &format!("info:{}", hex_key(wallet))));
+        }
+        assert!(stores(&data, "conn:1"), "the orphan sweep is off");
     });
 }
 
@@ -2070,16 +2122,5 @@ fn test_ok_comes_before_the_delivered_event() {
             ),
             "{sends:?}"
         );
-    });
-}
-
-#[test]
-fn test_engine_info_sweep_due_and_record() {
-    futures::executor::block_on(async {
-        set_test_time(1_700_000_000);
-        let engine = new_test_engine();
-        assert!(engine.info_sweep_due(3600).await);
-        engine.record_info_sweep(3600).await;
-        assert!(!engine.info_sweep_due(3600).await);
     });
 }

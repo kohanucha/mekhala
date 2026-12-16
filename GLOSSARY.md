@@ -73,9 +73,9 @@ Owns the sockets, WebSocket Hibernation and the alarm. It provides
 
 - `ConnectionRegistry` (`src/cloudflare/connection.rs`): sockets, admission
   (per-address, per-ASN and total caps) and the per-connection message budget.
-- The alarm runs the idle sweep, the orphan sweep and the info cache
-  trim, in that order: an orphan must stop pinning before the
-  trim reads the pins.
+- The alarm runs the idle sweep, then `NostrEngine::run_maintenance`: the
+  orphan sweep and the info cache trim, in that order, since an orphan must
+  stop pinning before the trim reads the pins.
 - Calls `NostrEngine` for every frame and carries out its responses: `Send` to
   deliver, `WakeUp` to restore a hibernated subscriber (or remove it when its
   socket is gone).

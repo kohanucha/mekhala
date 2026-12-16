@@ -1096,16 +1096,6 @@ impl<S: Storage> WalletRegistry<S> {
         }
     }
 
-    /// Removes the stored state of connections whose socket no longer exists;
-    /// returns how many were removed.
-    ///
-    /// A deploy, an eviction or a crash drops every socket without a close
-    /// event, so `on_terminate` never runs for them and their `conn:` state
-    /// and routing memberships stay forever. `live` holds the ids of the
-    /// sockets that still exist. A full pass runs at most once per
-    /// `interval` seconds (`0` disables it) and removes at most
-    /// [`ORPHAN_SWEEP_LIMIT`]; a pass cut short by that limit is not recorded,
-    /// so the next call continues.
     /// Whether the alarm's info cache sweep is due: always when `interval`
     /// is 0, otherwise once `interval` seconds have passed since the last one.
     /// The sweep lists every `info:` and `conn:` key, so it must not run on
@@ -1137,6 +1127,16 @@ impl<S: Storage> WalletRegistry<S> {
         }
     }
 
+    /// Removes the stored state of connections whose socket no longer exists;
+    /// returns how many were removed.
+    ///
+    /// A deploy, an eviction or a crash drops every socket without a close
+    /// event, so `on_terminate` never runs for them and their `conn:` state
+    /// and routing memberships stay forever. `live` holds the ids of the
+    /// sockets that still exist. A full pass runs at most once per
+    /// `interval` seconds (`0` disables it) and removes at most
+    /// [`ORPHAN_SWEEP_LIMIT`]; a pass cut short by that limit is not recorded,
+    /// so the next call continues.
     pub async fn prune_orphaned_connections(
         &mut self,
         live: &HashSet<u32>,
