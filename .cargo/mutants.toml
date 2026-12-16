@@ -31,5 +31,5 @@ exclude_re = [
   # build. Covered by the integration suite (test/suites/private/admission,
   # budget and sweeps, and test/suites/shared/http).
   'ConnectionRegistry::(accept_and_register|insert_active|touch|identify|find_ws_by_id)\b',
-  '\b(attachment_of|from_edge|from_headers|stamp|CloudflareConfig::from_env)\b',
+  '\b(attachment_of|is_open|from_edge|from_headers|stamp|CloudflareConfig::from_env)\b',
 ]

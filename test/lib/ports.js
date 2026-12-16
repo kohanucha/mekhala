@@ -21,4 +21,5 @@ export const PORTS = {
   alarmWithoutIdleSweep: 8808,
   logLevel: 8809,
   infoSweepInterval: 8810,
+  evictionSilentClient: 8811,
 };

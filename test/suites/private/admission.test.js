@@ -78,12 +78,18 @@ export async function testPerAddressLimits() {
 export async function testConnectionEviction() {
   console.log("\n--- Testing connection slot reclaiming ---");
 
-  const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 2 };
+  const vars = { CONN_MAX_TOTAL: 4, CONN_EVICT_MIN_IDLE_SECONDS: 2 };
 
   await withRelay({ port: PORTS.eviction, vars }, async ({ wsURL }) => {
-    const wallet = await connect(wsURL);
-    wallet.send(JSON.stringify(["REQ", "evict-wallet", WALLET_FILTER]));
-    await waitForEose(wallet, "evict-wallet");
+    // Quiet wallets idle longer than the client that can be closed: they must
+    // not hide it.
+    const wallets = [];
+    for (let i = 0; i < 3; i++) {
+      const wallet = await connect(wsURL);
+      wallet.send(JSON.stringify(["REQ", "evict-wallet", WALLET_FILTER]));
+      await waitForEose(wallet, "evict-wallet");
+      wallets.push(wallet);
+    }
 
     const idle = await connect(wsURL);
     await wait(3500);
@@ -100,13 +106,47 @@ export async function testConnectionEviction() {
       "the idle connection should be the one that was closed",
     );
     check(
-      wallet.readyState === WebSocket.OPEN,
+      wallets.every((wallet) => wallet.readyState === WebSocket.OPEN),
       "a connection holding a subscription must never be evicted",
     );
-    console.log("✅ Full relay reclaimed an idle slot and kept the subscribed wallet.");
+    console.log("✅ Full relay reclaimed an idle slot and kept the subscribed wallets.");
 
     newcomer.close();
-    wallet.close();
+    wallets.forEach((wallet) => wallet.close());
+  });
+}
+
+/**
+ * A client that lost its network never answers the close, so its socket stays
+ * listed. It must not keep the slot, nor be picked again in place of a client
+ * that can still be closed.
+ */
+export async function testSilentClientFreesItsSlot() {
+  console.log("\n--- Testing eviction of a client that never answers the close ---");
+
+  const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 3 };
+
+  await withRelay({ port: PORTS.evictionSilentClient, vars }, async ({ wsURL }) => {
+    const silent = await connect(wsURL);
+    silent.pause();
+    await wait(1500);
+    const idle = await connect(wsURL);
+    await wait(4000);
+
+    const first = await connect(wsURL);
+    check(idle.readyState === WebSocket.OPEN, "the silent client was idle the longest, so it goes first");
+    const second = await connect(wsURL);
+    check(await closedWithin(idle, 3000), "the second newcomer should take the idle client's slot");
+    check(
+      await refused(wsURL),
+      "two fresh connections fill the relay, so a third must be refused",
+    );
+    check(first.readyState === WebSocket.OPEN, "a fresh connection must keep its slot");
+    console.log("✅ A silent client gave up its slot and did not block the next newcomer.");
+
+    silent.terminate();
+    first.close();
+    second.close();
   });
 }
 

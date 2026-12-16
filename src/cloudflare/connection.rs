@@ -29,6 +29,13 @@ pub fn attachment_of(ws: &WebSocket) -> Option<Attachment> {
     ws.deserialize_attachment::<Attachment>().ok().flatten()
 }
 
+/// Whether a socket is open. One the relay closed stays listed as closing
+/// until the client answers, which a client that lost its network never does.
+pub fn is_open(ws: &WebSocket) -> bool {
+    let socket: &worker::web_sys::WebSocket = ws.as_ref();
+    socket.ready_state() == worker::web_sys::WebSocket::OPEN
+}
+
 /// Connection caps for a new connection. A cap of `0` disables that check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionLimits {
@@ -54,7 +61,7 @@ pub enum Admission {
 }
 
 /// Decides whether a candidate may connect, given the attachments of the
-/// connections already accepted and the total number of sockets held.
+/// connections already accepted and the number of open sockets.
 pub fn admit(
     existing: &[Attachment],
     total: usize,
