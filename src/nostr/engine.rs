@@ -118,9 +118,9 @@ impl<S: Storage> NostrEngine<S> {
     pub async fn route_verified_event(&mut self, event: Event) -> Vec<EngineResponse> {
         if event.kind == 13194 {
             log_info!("info cached: pk={}", short(&event.pubkey, 8));
-            self.process_info_event(event.clone()).await;
+            self.registry.info.cache(event.clone()).await;
         } else if event.kind == 5 {
-            self.process_deletion_event(&event).await;
+            self.registry.info.apply_deletion(&event).await;
         }
         self.route_event(event).await
     }
@@ -178,48 +178,6 @@ impl<S: Storage> NostrEngine<S> {
         self.process_req(id, sub_id, filters).await
     }
 
-    async fn process_info_event(&mut self, event: Event) {
-        log_debug!("persist info: pk={}", short(&event.pubkey, 8));
-        self.registry.cache_info(event).await;
-    }
-
-    async fn process_deletion_event(&mut self, event: &Event) {
-        let author = &event.pubkey;
-        let e_tag_ids: Vec<String> = event
-            .tags
-            .iter()
-            .filter_map(|t| t.event_id().map(ToString::to_string))
-            .collect();
-
-        if e_tag_ids.is_empty() {
-            let k_tags: Vec<u64> = event
-                .tags
-                .iter()
-                .filter_map(super::Tag::kind_value)
-                .collect();
-
-            if k_tags.is_empty() || k_tags.contains(&13194) {
-                // NIP-09: only versions up to the deletion's `created_at`, so a
-                // replayed old deletion cannot remove a later info event.
-                let cached = self.registry.get_info(author).await;
-                if cached.is_some_and(|info| info.created_at <= event.created_at) {
-                    log_info!("info deleted for author: pk={}", short(author, 8));
-                    self.registry.delete_info(author).await;
-                }
-            }
-        } else {
-            for event_id in &e_tag_ids {
-                if self.registry.delete_info_by_event(event_id, author).await {
-                    log_info!(
-                        "info deleted by e-tag: pk={} event_id={}",
-                        short(author, 8),
-                        short(event_id, 8)
-                    );
-                }
-            }
-        }
-    }
-
     /// Route event to subscribers without sending OK (caller already sent it).
     async fn route_event(&mut self, event: Event) -> Vec<EngineResponse> {
         let matches = self.registry.match_event(&event).await;
@@ -272,7 +230,7 @@ impl<S: Storage> NostrEngine<S> {
             .filter(|pk| seen.insert(pk.clone()))
             .collect();
         for pk in pubkeys {
-            if let Some(info_event) = self.registry.get_info(&pk).await {
+            if let Some(info_event) = self.registry.info.get(&pk).await {
                 if filters.iter().any(|f| f.matches(&info_event)) {
                     log_debug!("info hit: pk={} sub={}", short(&pk, 8), short(&sub_id, 16));
                     responses.push(EngineResponse::send(
@@ -327,12 +285,7 @@ impl<S: Storage> NostrEngine<S> {
             .registry
             .prune_orphaned_connections(live, orphan_interval)
             .await;
-        if self.registry.info_sweep_due(info_interval).await {
-            self.registry.trim_info_cache().await;
-            // Recorded even after a failed listing: the cap is also enforced
-            // on publish, so a retry one interval later only delays expiry.
-            self.registry.record_info_sweep(info_interval).await;
-        }
+        self.registry.info.sweep(info_interval).await;
         orphans
     }
 

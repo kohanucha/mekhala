@@ -43,7 +43,7 @@ connects to the relay as an ordinary NWC client.
   replays nothing. The wallet-auth / one-click discovery flow is out of scope.
 - **Pinned info event**: a cached `13194` event whose author a stored
   subscription waits on (`conn:`), one author per subscription, `#p` before
-  `authors`. Exempt from `INFO_CACHE_MAX_UNPINNED` and from expiry; a kind `5`
+  `authors`. Exempt from `WALLET_INFO_CACHE_MAX_UNPINNED` and from expiry; a kind `5`
   deletion still removes it (ADR 0003).
 - **Orphaned connection**: stored state (`conn:` and routing memberships) whose
   socket was dropped without a close event, by a deploy, an eviction or a
@@ -84,9 +84,9 @@ Owns the sockets, WebSocket Hibernation and the alarm. It provides
 `NostrEngine` (`src/nostr/engine.rs`)
 
 Decoupled from Cloudflare. It validates events (kind, size, time, id,
-signature), handles `REQ`/`CLOSE` and enforces the filter limits, caches info
-events and applies NIP-09 deletions, and asks `WalletRegistry` who receives an
-event.
+signature), handles `REQ`/`CLOSE` and enforces the filter limits, hands info
+events and NIP-09 deletions to `WalletInfoCache`, and asks `WalletRegistry` who
+receives an event.
 
 ### 4. State and indexing
 `WalletRegistry` (`src/nostr/wallet_registry.rs`)
@@ -99,6 +99,10 @@ The deep module that owns relay state:
    event targets a hibernated connection.
 2. **Indexing** (`WalletIndex`): pure in-memory maps from pubkey, event id and
    `#e` tag to subscriptions, rebuilt from storage on demand.
+
+`WalletInfoCache` (`src/nostr/wallet_info_cache.rs`), owned by the registry as
+`info`, keeps the cached info events: replacement, the cap and expiry, pins and
+NIP-09 deletion. The registry only tells it that a `REQ` may have added a pin.
 
 ## Data flow
 

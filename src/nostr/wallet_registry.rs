@@ -1,14 +1,14 @@
 use crate::log_debug;
 use crate::log_error;
 use crate::log_info;
-use crate::log_warn;
-use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_INFO_EVENT_BYTES};
+use crate::nostr::limits::MAX_CONN_STATE_BYTES;
+use crate::nostr::wallet_info_cache::WalletInfoCache;
 use crate::nostr::{Event, Filter, Limits, StorageError};
 use crate::util::short;
 use async_trait::async_trait;
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// Most entries one storage call may carry: Durable Object `put`, `get` and
 /// `delete` take at most 128 keys at a time.
@@ -17,19 +17,11 @@ pub const MAX_STORAGE_BATCH: usize = 128;
 /// Most orphaned connections one sweep removes; the next alarm continues.
 pub(crate) const ORPHAN_SWEEP_LIMIT: usize = 128;
 
+/// How many `conn:` states one orphan listing reads.
+const ORPHAN_LIST_PAGE_SIZE: usize = 128;
+
 /// When the orphan sweep last finished a full pass, in Unix seconds.
 const ORPHAN_SWEEP_KEY: &str = "orphan_sweep_at";
-
-/// When the alarm last ran the info cache sweep, in Unix seconds.
-const INFO_SWEEP_KEY: &str = "info_sweep_at";
-
-/// How many `info:` entries one listing reads. Trimming keeps only a summary
-/// of each, so memory stays at one page however large the cache is.
-const INFO_LIST_PAGE_SIZE: usize = 128;
-
-/// How many `conn:` states one pin listing reads. A state may hold up to
-/// [`MAX_CONN_STATE_BYTES`], so a page stays near 2 MiB at most.
-const CONN_LIST_PAGE_SIZE: usize = 32;
 
 /// Persistence boundary of the registry: a key/value store backed by Durable
 /// Object storage in production (see `cloudflare`) and `MockStorage` in
@@ -66,31 +58,6 @@ pub trait Storage {
     ) -> Result<Vec<(String, Value)>, StorageError>;
 }
 
-/// What trimming needs from a cached info event, without its content.
-struct InfoSummary {
-    pubkey: String,
-    id: String,
-    created_at: u64,
-}
-
-impl From<&Event> for InfoSummary {
-    fn from(event: &Event) -> Self {
-        Self {
-            pubkey: event.pubkey.clone(),
-            id: event.id.clone(),
-            created_at: event.created_at,
-        }
-    }
-}
-
-/// The info cache as one trimming pass sees it.
-#[derive(Default)]
-struct CachedInfo {
-    events: Vec<InfoSummary>,
-    oversized: Vec<InfoSummary>,
-    malformed: Vec<String>,
-}
-
 /// Snapshot of one connection's state, produced by the internal index and
 /// persisted under the `conn:<id>` key.
 ///
@@ -107,7 +74,6 @@ type SubKey = (String, Vec<Filter>);
 /// Names one distinct subscription in the routing indexes, so they hold a
 /// number per key instead of a copy of every filter of the `REQ`.
 type SubHandle = u64;
-type PkEntry = (HashSet<SubHandle>, Option<Event>);
 
 /// A subscription and the connections that hold it.
 struct Subscription {
@@ -115,15 +81,14 @@ struct Subscription {
     conns: Vec<u32>,
 }
 
-/// A purely synchronous index for subscriptions and info events.
+/// A purely synchronous index for subscriptions.
 struct WalletIndex {
     subscriptions: HashMap<SubHandle, Subscription>,
     handles: HashMap<SubKey, SubHandle>,
     next_handle: SubHandle,
-    pk_index: HashMap<String, PkEntry>,
+    pk_index: HashMap<String, HashSet<SubHandle>>,
     id_index: HashMap<String, HashSet<SubHandle>>,
     e_index: HashMap<String, HashSet<SubHandle>>,
-    info_id_index: HashMap<String, String>,
     reverse_index: HashMap<u32, HashMap<String, Vec<Filter>>>,
 }
 
@@ -181,7 +146,6 @@ impl WalletIndex {
             pk_index: HashMap::new(),
             id_index: HashMap::new(),
             e_index: HashMap::new(),
-            info_id_index: HashMap::new(),
             reverse_index: HashMap::new(),
         }
     }
@@ -213,11 +177,7 @@ impl WalletIndex {
 
         for filter in &sub_key.1 {
             for pk in filter.pubkeys() {
-                let entry = self
-                    .pk_index
-                    .entry(pk)
-                    .or_insert_with(|| (HashSet::new(), None));
-                entry.0.insert(handle);
+                self.pk_index.entry(pk).or_default().insert(handle);
             }
             for id in filter.ids.iter().flatten() {
                 self.id_index.entry(id.clone()).or_default().insert(handle);
@@ -271,12 +231,7 @@ impl WalletIndex {
         };
         for filter in &sub.key.1 {
             for pk in filter.pubkeys() {
-                if let Some(entry) = self.pk_index.get_mut(&pk) {
-                    entry.0.remove(&handle);
-                    if entry.0.is_empty() && entry.1.is_none() {
-                        self.pk_index.remove(&pk);
-                    }
-                }
+                remove_from_index(&mut self.pk_index, &pk, handle);
             }
             for id in filter.ids.iter().flatten() {
                 remove_from_index(&mut self.id_index, id, handle);
@@ -317,57 +272,6 @@ impl WalletIndex {
             .is_some_and(|m| m.contains_key(sub_id))
     }
 
-    fn cache_info(&mut self, event: Event) {
-        // The author has at most one info event: drop the reverse id mapping
-        // of the previous one before recording the new event.
-        if let Some(previous_id) = self
-            .pk_index
-            .get(&event.pubkey)
-            .and_then(|entry| entry.1.as_ref())
-            .map(|previous| previous.id.clone())
-        {
-            self.info_id_index.remove(&previous_id);
-        }
-
-        let entry = self
-            .pk_index
-            .entry(event.pubkey.clone())
-            .or_insert_with(|| (HashSet::new(), None));
-        self.info_id_index
-            .insert(event.id.clone(), event.pubkey.clone());
-        entry.1 = Some(event);
-    }
-
-    /// Cached info event authored by `pubkey`.
-    ///
-    /// Only the author resolves. A `p` tag on an info event names the app a
-    /// wallet is announcing itself to; it is not a lookup key for that app.
-    fn get_info(&self, pubkey: &str) -> Option<Event> {
-        self.pk_index.get(pubkey).and_then(|e| e.1.clone())
-    }
-
-    /// Removes the cached info event authored by `pubkey` and returns it.
-    fn delete_info(&mut self, pubkey: &str) -> Option<Event> {
-        let removed = self
-            .pk_index
-            .get_mut(pubkey)
-            .and_then(|entry| entry.1.take());
-        if let Some(ref event) = removed {
-            self.info_id_index.remove(&event.id);
-        }
-        // Clean up pk_index entry if both subscriptions and info are gone
-        if let Some(entry) = self.pk_index.get(pubkey) {
-            if entry.0.is_empty() && entry.1.is_none() {
-                self.pk_index.remove(pubkey);
-            }
-        }
-        removed
-    }
-
-    fn find_info_pubkey_by_id(&self, event_id: &str) -> Option<String> {
-        self.info_id_index.get(event_id).cloned()
-    }
-
     /// Adds every connection registered for a matching subscription to `out`,
     /// keyed by subscription id.
     ///
@@ -402,8 +306,8 @@ impl WalletIndex {
         let mut sub_to_conns = HashMap::new();
 
         for pk in event.target_pubkeys() {
-            if let Some(entry) = self.pk_index.get(&pk) {
-                self.collect_matches(&entry.0, event, &mut sub_to_conns);
+            if let Some(subs) = self.pk_index.get(&pk) {
+                self.collect_matches(subs, event, &mut sub_to_conns);
             }
         }
         if let Some(subs) = self.id_index.get(&event.id) {
@@ -446,44 +350,31 @@ impl WalletIndex {
 
 /// Central connection registry: tracks which connection subscribes to which
 /// filters, persists per-connection state through [`Storage`] so
-/// subscriptions survive Durable Object hibernation, and caches the
-/// wallet-service info events needed to answer subscription requests.
+/// subscriptions survive Durable Object hibernation, and owns the
+/// [`WalletInfoCache`], whose pins its subscriptions decide.
 pub struct WalletRegistry<S: Storage> {
-    storage: S,
+    storage: Rc<S>,
     index: WalletIndex,
     limits: Limits,
-    /// Current Unix time, injected so info-cache expiry is testable.
+    /// Current Unix time, injected so the sweeps are testable.
     clock: fn() -> u64,
-    /// How many info events the cache holds, as of the last enumeration.
-    /// `None` means "unknown": the next publish enumerates before trusting it.
-    ///
-    /// Only an in-memory hint — it exists so a publish does not have to list
-    /// the whole cache to find out whether the cap is reached. Losing it (to
-    /// hibernation) costs one enumeration; the sweep reseeds it every
-    /// `CONN_SWEEP_SECONDS`.
-    info_count: Option<usize>,
-    /// How many of `info_count` were pinned at the last enumeration. They sit
-    /// outside the cap, so a publish trims only past `max + pinned`.
-    pinned_info_count: usize,
-    /// Authors pinned at the last enumeration; `None` until one has run since
-    /// the object woke. Lets a read keep an expired but pinned event.
-    pinned_authors: Option<HashSet<String>>,
+    /// Cached wallet info events.
+    pub info: WalletInfoCache<S>,
 }
 
 impl<S: Storage> WalletRegistry<S> {
     /// Creates a registry over the given storage with relay limits applied
     /// (max subscriptions per connection). `clock` returns Unix time and is
-    /// used for info-cache expiry; production passes
+    /// used for the sweeps; production passes
     /// [`crate::util::now`](crate::util::now), tests pass `test_now`.
     pub fn new(storage: S, limits: Limits, clock: fn() -> u64) -> Self {
+        let storage = Rc::new(storage);
         Self {
+            info: WalletInfoCache::new(Rc::clone(&storage), limits, clock),
             storage,
             index: WalletIndex::new(),
             limits,
             clock,
-            info_count: None,
-            pinned_info_count: 0,
-            pinned_authors: None,
         }
     }
 
@@ -578,7 +469,7 @@ impl<S: Storage> WalletRegistry<S> {
         // This subscription may pin an author the last trim did not see. Adding
         // its pubkeys instead would grow the set with every `REQ` until a trim.
         if may_pin {
-            self.pinned_authors = None;
+            self.info.forget_pins();
         }
         Ok(())
     }
@@ -728,7 +619,7 @@ impl<S: Storage> WalletRegistry<S> {
                 pruned.insert(key, serde_json::json!(kept));
             }
         }
-        self.delete_all(&emptied).await;
+        delete_all(&*self.storage, &emptied).await;
         if let Err(e) = self.put_all(pruned).await {
             log_error!("stale index prune failed: {}", e);
         }
@@ -774,339 +665,6 @@ impl<S: Storage> WalletRegistry<S> {
             .delete_batch(vec![format!("conn:{}", id)])
             .await;
         true
-    }
-
-    /// Caches a wallet-service info event in memory and in storage:
-    /// `info:<author>` holds the event itself and `infoid:<event id>` maps the
-    /// event back to its author, so kind `5` deletion by `e` tag still works
-    /// after hibernation.
-    ///
-    /// `p` tags on the event are stored as part of it but indexed by nothing:
-    /// they name the app the wallet is announcing itself to, and the relay
-    /// does not treat them as a discovery path. A `#p`-only `REQ` therefore
-    /// only matches an event whose author is that pubkey.
-    pub async fn cache_info(&mut self, event: Event) {
-        log_debug!("persist info: pk={}", short(&event.pubkey, 8));
-
-        // The author has at most one info event. A republish must drop the
-        // previous event's reverse mapping; after hibernation only storage
-        // knows the previous event.
-        let previous = match self
-            .index
-            .pk_index
-            .get(&event.pubkey)
-            .and_then(|entry| entry.1.clone())
-        {
-            Some(previous) => Some(previous),
-            None => match self
-                .read_info_event(&format!("info:{}", event.pubkey))
-                .await
-            {
-                Ok(previous) => previous,
-                Err(e) => {
-                    // Without the previous event, an older one could replace it.
-                    log_error!("info not cached, previous unreadable: {}", e);
-                    return;
-                }
-            },
-        };
-
-        if previous
-            .as_ref()
-            .is_some_and(|previous| !replaces(&event, previous))
-        {
-            log_debug!("info ignored: not newer than the cached event");
-            return;
-        }
-
-        let mut entries = HashMap::new();
-        let value = serde_json::to_value(&event).unwrap_or(serde_json::Value::Null);
-        if !value.is_null() {
-            entries.insert(format!("info:{}", event.pubkey), value);
-        }
-        entries.insert(
-            format!("infoid:{}", event.id),
-            serde_json::json!(event.pubkey.clone()),
-        );
-        // Memory and the old `infoid:` change only once storage holds the new
-        // event, so a failed write leaves the previous event whole.
-        if let Err(e) = self.storage.put_batch(entries).await {
-            log_error!(
-                "info cache write failed: pk={}: {}",
-                short(&event.pubkey, 8),
-                e
-            );
-            return;
-        }
-        if let Some(previous) = &previous {
-            self.storage
-                .delete_batch(vec![format!("infoid:{}", previous.id)])
-                .await;
-        }
-
-        // A republish replaces this author's entry; only a first publish adds
-        // one. Counting it now keeps the hint honest without a second read.
-        if previous.is_none() {
-            self.add_info_event();
-        }
-        self.index.cache_info(event);
-
-        // Bounded cache: whoever publishes decides how many keys exist, so the
-        // cap is enforced here rather than only on the sweep. The hint keeps
-        // the common case (cache not yet full) free of enumeration; an unknown
-        // hint enumerates once.
-        let max = self.limits.max_unpinned_info_events;
-        let limit = max.saturating_add(self.pinned_info_count);
-        if max > 0 && self.info_count.is_none_or(|count| count > limit) {
-            self.trim_info_cache().await;
-        }
-    }
-
-    /// Records that one more info event is cached, when the count is known.
-    fn add_info_event(&mut self) {
-        if let Some(count) = self.info_count.as_mut() {
-            *count = count.saturating_add(1);
-        }
-    }
-
-    /// Records that `removed` info events are no longer cached. A hint that is
-    /// too high only forces an extra enumeration; one that is too low would
-    /// stop enforcing the cap, so an unknown count stays unknown.
-    fn forget_info_events(&mut self, removed: usize) {
-        if let Some(count) = self.info_count.as_mut() {
-            *count = count.saturating_sub(removed);
-        }
-    }
-
-    /// Cached wallet-service info event authored by `pubkey`. Reads the
-    /// in-memory index first, then `info:<pubkey>`; nothing else resolves.
-    ///
-    /// An expired event is treated as absent and removed: serving it would
-    /// keep advertising a wallet that may no longer exist. A pinned one is
-    /// served, since a subscription still waits on that wallet. After a wake,
-    /// or a `REQ` that names a pubkey, the pins are unknown, so the event is
-    /// served and the next trim decides.
-    pub async fn get_info(&mut self, pubkey: &str) -> Option<Event> {
-        let event = self.load_info(pubkey).await?;
-        let unpinned = self
-            .pinned_authors
-            .as_ref()
-            .is_some_and(|pinned| !pinned.contains(pubkey));
-        if unpinned && self.is_expired(&event) {
-            log_debug!(
-                "info expired: pk={} age={}s",
-                short(pubkey, 8),
-                (self.clock)().saturating_sub(event.created_at)
-            );
-            self.prune_info_entries(vec![InfoSummary::from(&event)])
-                .await;
-            return None;
-        }
-        Some(event)
-    }
-
-    /// One pass over the cached info events: drop unreadable values, oversized
-    /// events and expired unpinned events, then evict the oldest unpinned
-    /// events beyond the cap. Pinned events are kept whatever their age.
-    ///
-    /// Eviction frees a tenth of the cap at a time, so a burst of publishes
-    /// pays for one enumeration per eviction rather than one per publish.
-    pub async fn trim_info_cache(&mut self) -> usize {
-        let ttl = self.limits.info_ttl_seconds;
-        let max = self.limits.max_unpinned_info_events;
-        if ttl == 0 && max == 0 {
-            return 0;
-        }
-
-        let cached = match self.collect_cached_info().await {
-            Ok(cached) => cached,
-            Err(e) => {
-                // A partial listing is not the cache: nothing is evicted from
-                // it, and the count hint stays as it was.
-                log_error!("info cache listing failed: {}", e);
-                return 0;
-            }
-        };
-        let pinned = {
-            let authors: HashSet<&str> = cached.events.iter().map(|e| e.pubkey.as_str()).collect();
-            match self.collect_pinned_authors(&authors).await {
-                Ok(pinned) => pinned,
-                Err(e) => {
-                    // Without every connection, a live wallet could look unpinned.
-                    log_error!("info cache: connection listing failed: {}", e);
-                    return 0;
-                }
-            }
-        };
-        if !cached.malformed.is_empty() {
-            log_warn!(
-                "info cache: dropping {} unreadable entries",
-                cached.malformed.len()
-            );
-            self.delete_all(&cached.malformed).await;
-        }
-
-        let now = (self.clock)();
-        let mut pinned_kept = 0usize;
-        let mut keep: Vec<InfoSummary> = Vec::new();
-        let mut drop: Vec<InfoSummary> = cached.oversized;
-        for event in cached.events {
-            if pinned.contains(&event.pubkey) {
-                pinned_kept += 1;
-            } else if ttl > 0 && now.saturating_sub(event.created_at) > ttl {
-                drop.push(event);
-            } else {
-                keep.push(event);
-            }
-        }
-
-        if max > 0 && keep.len() > max {
-            let target = max.saturating_sub(max / 10).max(1);
-            // Newest first: everything after `target` is the oldest surplus.
-            keep.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
-            let older = keep.split_off(target.min(keep.len()));
-            drop.extend(older);
-        }
-
-        let removed = drop.len();
-        if !drop.is_empty() {
-            log_info!(
-                "info cache trimmed: {} removed, {} pinned (max={}, ttl={}s)",
-                removed,
-                pinned_kept,
-                max,
-                ttl
-            );
-            self.prune_info_entries(drop).await;
-        }
-
-        // The enumeration above is the ground truth: reseed the hint from it
-        // *after* pruning, so the evictions are not subtracted twice.
-        self.info_count = Some(keep.len().saturating_add(pinned_kept));
-        self.pinned_info_count = pinned_kept;
-        self.pinned_authors = Some(pinned);
-        removed
-    }
-
-    /// Authors pinned by every stored connection, one page of `conn:` states
-    /// at a time. Only `cached` authors can be pinned.
-    ///
-    /// `conn:` rather than `pk:`: it holds exactly what each connection
-    /// subscribes to now, and it survives hibernation, so a wallet whose socket
-    /// sleeps stays pinned.
-    async fn collect_pinned_authors(
-        &self,
-        cached: &HashSet<&str>,
-    ) -> Result<HashSet<String>, StorageError> {
-        let mut pinned = HashSet::new();
-        let mut start_after: Option<String> = None;
-        loop {
-            let page = self
-                .storage
-                .list_page("conn:", start_after.as_deref(), CONN_LIST_PAGE_SIZE)
-                .await?;
-            let Some((last_key, _)) = page.last() else {
-                return Ok(pinned);
-            };
-            let next = last_key.clone();
-            let full = page.len() == CONN_LIST_PAGE_SIZE;
-            for (_, value) in &page {
-                pinned.extend(conn_pins(value, cached));
-            }
-            if !full {
-                return Ok(pinned);
-            }
-            start_after = Some(next);
-        }
-    }
-
-    /// Whether a cached event is past its time to live. `0` disables expiry.
-    fn is_expired(&self, event: &Event) -> bool {
-        let ttl = self.limits.info_ttl_seconds;
-        ttl > 0 && (self.clock)().saturating_sub(event.created_at) > ttl
-    }
-
-    /// Reads the cache one page at a time and sorts it into readable events,
-    /// events over [`MAX_INFO_EVENT_BYTES`] (stored before that limit existed)
-    /// and keys whose value no longer parses.
-    async fn collect_cached_info(&self) -> Result<CachedInfo, StorageError> {
-        let mut cached = CachedInfo::default();
-        let mut start_after: Option<String> = None;
-        loop {
-            let page = self
-                .storage
-                .list_page("info:", start_after.as_deref(), INFO_LIST_PAGE_SIZE)
-                .await?;
-            let Some((last_key, _)) = page.last() else {
-                return Ok(cached);
-            };
-            let next = last_key.clone();
-            let full = page.len() == INFO_LIST_PAGE_SIZE;
-            for (key, value) in page {
-                match serde_json::from_value::<Event>(value) {
-                    Ok(event) if event.json_len() > MAX_INFO_EVENT_BYTES => {
-                        cached.oversized.push(InfoSummary::from(&event));
-                    }
-                    Ok(event) => cached.events.push(InfoSummary::from(&event)),
-                    Err(_) => cached.malformed.push(key),
-                }
-            }
-            if !full {
-                return Ok(cached);
-            }
-            start_after = Some(next);
-        }
-    }
-
-    /// Removes the given info events from memory and storage, together with
-    /// their `infoid:` reverse mappings.
-    async fn prune_info_entries(&mut self, events: Vec<InfoSummary>) {
-        if events.is_empty() {
-            return;
-        }
-
-        let mut keys = Vec::with_capacity(events.len().saturating_mul(2));
-        for event in &events {
-            keys.push(format!("info:{}", event.pubkey));
-            keys.push(format!("infoid:{}", event.id));
-        }
-
-        self.delete_all(&keys).await;
-        self.forget_info_events(events.len());
-        for event in &events {
-            self.index.delete_info(&event.pubkey);
-        }
-    }
-
-    /// Whether the alarm's info cache sweep is due: always when `interval`
-    /// is 0, otherwise once `interval` seconds have passed since the last one.
-    /// The sweep lists every `info:` and `conn:` key, so it must not run on
-    /// every alarm. A failed read skips it; the next alarm asks again.
-    pub async fn info_sweep_due(&self, interval: u64) -> bool {
-        if interval == 0 {
-            return true;
-        }
-        match self.storage.get(INFO_SWEEP_KEY).await {
-            Ok(value) => value
-                .and_then(|value| value.as_u64())
-                .is_none_or(|last| (self.clock)().saturating_sub(last) >= interval),
-            Err(e) => {
-                log_error!("info cache sweep skipped: {}", e);
-                false
-            }
-        }
-    }
-
-    /// Records that the info cache sweep ran, unless `interval` is 0.
-    pub async fn record_info_sweep(&self, interval: u64) {
-        if interval == 0 {
-            return;
-        }
-        let now = (self.clock)();
-        let entries = HashMap::from([(INFO_SWEEP_KEY.to_string(), Value::from(now))]);
-        if let Err(e) = self.storage.put_batch(entries).await {
-            log_error!("info cache sweep time not saved: {}", e);
-        }
     }
 
     /// Removes the stored state of connections whose socket no longer exists;
@@ -1169,13 +727,13 @@ impl<S: Storage> WalletRegistry<S> {
         loop {
             let page = self
                 .storage
-                .list_page("conn:", start_after.as_deref(), INFO_LIST_PAGE_SIZE)
+                .list_page("conn:", start_after.as_deref(), ORPHAN_LIST_PAGE_SIZE)
                 .await?;
             let Some((last_key, _)) = page.last() else {
                 return Ok(orphans);
             };
             let next = last_key.clone();
-            let full = page.len() == INFO_LIST_PAGE_SIZE;
+            let full = page.len() == ORPHAN_LIST_PAGE_SIZE;
             for (key, _) in page {
                 let id = key
                     .strip_prefix("conn:")
@@ -1191,110 +749,6 @@ impl<S: Storage> WalletRegistry<S> {
                 return Ok(orphans);
             }
             start_after = Some(next);
-        }
-    }
-
-    /// Loads the cached event for `pubkey` without applying the time to live.
-    async fn load_info(&mut self, pubkey: &str) -> Option<Event> {
-        if let Some(event) = self.index.get_info(pubkey) {
-            return Some(event);
-        }
-
-        let event = match self.read_info_event(&format!("info:{pubkey}")).await {
-            Ok(event) => event?,
-            Err(e) => {
-                log_error!("info read failed: pk={}: {}", short(pubkey, 8), e);
-                return None;
-            }
-        };
-        log_debug!("info restored from storage: pk={}", short(pubkey, 8));
-        self.index.cache_info(event.clone());
-        Some(event)
-    }
-
-    /// The info event stored under `key`; `Ok(None)` when there is none or it
-    /// does not parse.
-    async fn read_info_event(&self, key: &str) -> Result<Option<Event>, StorageError> {
-        let value = self.storage.get(key).await?;
-        Ok(value.and_then(|value| serde_json::from_value::<Event>(value).ok()))
-    }
-
-    /// Removes the cached info event authored by `pubkey` from memory and
-    /// storage, together with the event's `infoid:` reverse mapping. The event
-    /// is read from storage when the in-memory index was lost to hibernation.
-    pub async fn delete_info(&mut self, pubkey: &str) {
-        let removed = self.index.delete_info(pubkey);
-
-        let stored_event = match removed {
-            Some(event) => Some(event),
-            None => self
-                .read_info_event(&format!("info:{pubkey}"))
-                .await
-                .unwrap_or_else(|e| {
-                    // The deletion still goes ahead; only `infoid:` may stay.
-                    log_warn!("info delete: event unreadable, infoid kept: {}", e);
-                    None
-                }),
-        };
-
-        let mut keys = vec![format!("info:{pubkey}")];
-        match stored_event {
-            Some(event) => {
-                self.forget_info_events(1);
-                if let Some(pinned) = self.pinned_authors.as_mut() {
-                    if pinned.remove(pubkey) {
-                        self.pinned_info_count = self.pinned_info_count.saturating_sub(1);
-                    }
-                }
-                log_debug!("info deleted: pk={}", short(pubkey, 8));
-                keys.push(format!("infoid:{}", event.id));
-            }
-            None => {
-                log_debug!("info delete: nothing cached for pk={}", short(pubkey, 8));
-            }
-        }
-        self.storage.delete_batch(keys).await;
-    }
-
-    /// Maps an info event's ID back to the wallet service's public key.
-    /// Reads the in-memory index first and falls back to the persisted
-    /// `infoid:` key, so the lookup works after hibernation.
-    pub async fn find_info_pubkey_by_id(&self, event_id: &str) -> Option<String> {
-        if let Some(pubkey) = self.index.find_info_pubkey_by_id(event_id) {
-            return Some(pubkey);
-        }
-        match self.storage.get(&format!("infoid:{event_id}")).await {
-            Ok(value) => value?.as_str().map(str::to_string),
-            Err(e) => {
-                log_error!("infoid read failed: {}", e);
-                None
-            }
-        }
-    }
-
-    /// Handles a kind `5` deletion that references an info event by id: the
-    /// event is deleted only when `author` signed the deletion and the id is
-    /// still the author's current info event. A superseded id (the author
-    /// republished since) is ignored so an old reference cannot delete the
-    /// newer event. Returns whether something was deleted.
-    pub async fn delete_info_by_event(&mut self, event_id: &str, author: &str) -> bool {
-        let Some(info_pk) = self.find_info_pubkey_by_id(event_id).await else {
-            return false;
-        };
-        if info_pk != author {
-            log_debug!("info delete by e-tag denied: author mismatch");
-            return false;
-        }
-        match self.get_info(&info_pk).await {
-            Some(event) if event.id == event_id => {
-                self.delete_info(&info_pk).await;
-                true
-            }
-            Some(_) => {
-                log_debug!("info delete by e-tag ignored: superseded event id");
-                false
-            }
-            None => false,
         }
     }
 
@@ -1371,15 +825,6 @@ impl<S: Storage> WalletRegistry<S> {
         Ok(values)
     }
 
-    /// Deletes `keys` in calls of at most [`MAX_STORAGE_BATCH`], all started
-    /// together.
-    async fn delete_all(&self, keys: &[String]) {
-        let deletes = keys
-            .chunks(MAX_STORAGE_BATCH)
-            .map(|chunk| self.storage.delete_batch(chunk.to_vec()));
-        futures::future::join_all(deletes).await;
-    }
-
     /// Takes `conn_id` out of the routing keys in `before` that `after` no
     /// longer references. `sync()` only ever adds, so this is the removal half.
     async fn leave_dropped_keys(
@@ -1415,65 +860,25 @@ impl<S: Storage> WalletRegistry<S> {
                 kept.insert(key, serde_json::json!(ids));
             }
         }
-        self.delete_all(&emptied).await;
+        delete_all(&*self.storage, &emptied).await;
         if let Err(e) = self.put_all(kept).await {
             log_error!("routing index update failed: conn={}: {}", conn_id, e);
         }
     }
 }
 
+/// Deletes `keys` in calls of at most [`MAX_STORAGE_BATCH`], all started
+/// together.
+pub(super) async fn delete_all<S: Storage>(storage: &S, keys: &[String]) {
+    let deletes = keys
+        .chunks(MAX_STORAGE_BATCH)
+        .map(|chunk| storage.delete_batch(chunk.to_vec()));
+    futures::future::join_all(deletes).await;
+}
+
 /// The stored form of a connection's subscriptions (`conn:<id>`).
 fn conn_state(subscriptions: &HashMap<String, Vec<Filter>>) -> Value {
     serde_json::json!({ "subscriptions": subscriptions })
-}
-
-/// Authors one stored connection state (`conn:<id>`) pins: one per
-/// subscription. A state that does not parse pins nothing.
-fn conn_pins(value: &Value, cached: &HashSet<&str>) -> Vec<String> {
-    let Some(subscriptions) = value.get("subscriptions") else {
-        return Vec::new();
-    };
-    let Ok(subscriptions) = HashMap::<String, Vec<Filter>>::deserialize(subscriptions) else {
-        return Vec::new();
-    };
-    subscriptions
-        .values()
-        .filter_map(|filters| subscription_pin(filters, cached))
-        .map(str::to_string)
-        .collect()
-}
-
-/// The author a subscription pins: the first `#p` value, then the first
-/// `authors` value, each in hex order, that has a cached info event.
-///
-/// `#p` comes first because a wallet service subscribes to requests
-/// addressed to it, while a client's `#p` names itself and has no info event.
-/// One pin per subscription bounds the pinned events by the subscription
-/// limits, with no setting of its own.
-fn subscription_pin<'a>(filters: &'a [Filter], cached: &HashSet<&str>) -> Option<&'a str> {
-    let mut p_tags: Vec<&str> = filters
-        .iter()
-        .flat_map(|f| f.p_tags.iter().flatten())
-        .map(String::as_str)
-        .collect();
-    p_tags.sort_unstable();
-    let mut authors: Vec<&str> = filters
-        .iter()
-        .flat_map(|f| f.authors.iter().flatten())
-        .map(String::as_str)
-        .collect();
-    authors.sort_unstable();
-    p_tags
-        .into_iter()
-        .chain(authors)
-        .find(|pubkey| cached.contains(pubkey))
-}
-
-/// Whether `new` replaces `old` as a replaceable event (NIP-01): the later
-/// `created_at` wins, and on a tie the lower id. The same event does not
-/// replace itself.
-fn replaces(new: &Event, old: &Event) -> bool {
-    new.created_at > old.created_at || (new.created_at == old.created_at && new.id < old.id)
 }
 
 /// Decodes a persisted connection list. Accepts both an array and a single

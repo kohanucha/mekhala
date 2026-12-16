@@ -71,19 +71,19 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
   `docs/design/connection-admission.md`)
 - `SUB_MAX_PER_CONN` - optional, default: 100. Also bounds pinned info events:
   each subscription pins at most one, so the cache can hold
-  `CONN_MAX_TOTAL × SUB_MAX_PER_CONN` of them on top of `INFO_CACHE_MAX_UNPINNED`
+  `CONN_MAX_TOTAL × SUB_MAX_PER_CONN` of them on top of `WALLET_INFO_CACHE_MAX_UNPINNED`
 - `SUB_MAX_FILTER_VALUES` - optional, default: 10 (max values per filter field)
 - `SUB_MAX_FILTERS` - optional, default: 10 (max filters per `REQ`, advertised
   as NIP-11 `max_filters`); `0` refuses every `REQ`, it does not disable the cap
 - `SUB_MAX_ROUTING_KEYS` - optional, default: 1000
 - `EVENT_MAX_CONTENT_BYTES` - default: 98304 (96 KB, covers the 87,472-character NIP-44 ceiling)
 - `EVENT_MAX_TAGS` - optional, default: 10
-- `INFO_CACHE_MAX_UNPINNED` - optional, default: 1000, `0` disables the cap:
-  unpinned info events only (see `docs/design/info-cache.md`). Replaces
-  `INFO_CACHE_MAX_EVENTS`, which is no longer read
-- `INFO_CACHE_TTL_SECONDS` - optional, default: 2592000 (30 days), `0` disables
+- `WALLET_INFO_CACHE_MAX_UNPINNED` - optional, default: 1000, `0` disables the cap:
+  unpinned info events only (see `docs/design/info-cache.md`). The
+  `WALLET_INFO_CACHE_*` names replace `INFO_CACHE_*`, which are no longer read
+- `WALLET_INFO_CACHE_TTL_SECONDS` - optional, default: 2592000 (30 days), `0` disables
   expiry of unpinned info events
-- `INFO_CACHE_SWEEP_SECONDS` - optional, default: 3600: how often the alarm
+- `WALLET_INFO_CACHE_SWEEP_SECONDS` - optional, default: 3600: how often the alarm
   runs the info cache trim. Each run lists every
   `info:` and `conn:` key, so running it every minute would cost
   1,440 × (info events + connections) rows a day. `0` runs it on every alarm.
@@ -112,7 +112,7 @@ Read the file before changing the behaviour it describes:
 6. **`sync()` required for persistence**: Every `subscribe()`/`unsubscribe()` must call `sync()`. The in-memory index is lost on DO hibernation — only `state.storage()` survives. Removing `sync()` breaks event routing after wake. Regression test: `test_hibernation_contract`. `sync()` writes `conn:<id>` plus the routing keys of the change only, not every key of the connection (ADR 0002): `subscribe` passes all keys of the new filters, `unsubscribe` none, since `leave_dropped_keys` does the removals. It reads those keys through `get_all` and writes through `put_all`; both, and `delete_all`, split the keys into calls of at most `MAX_STORAGE_BATCH` (128, the Durable Object limit) and start them together. Local workerd does not enforce that limit, so only `MockStorage`, which refuses a larger get or put and ignores a larger delete, catches a regression. A routing key that cannot be read fails the save instead of counting as empty, which would overwrite the other connections listed there. If saving fails, the client is told `CLOSED` (`error: could not save subscription`; the storage error goes to the log only), so `subscribe` puts everything back as it was before the `REQ`: the live index, the connection's membership in routing keys only the new filters added, and `conn:<id>`. Part of the save may have committed, and nothing else would ever remove those keys. Regression test: `test_failed_save_leaves_storage_as_it_was`.
 7. **Routing index families**: A subscription can be indexed under `pk:` (`authors`/`#p`), `eid:` (`ids`) or `etag:` (`#e`); `sync()`, `load_indexed()`, `subscribe()` (when a `REQ` replaces a `sub_id`), `unsubscribe()` and `on_terminate()` must treat all three the same or routing silently degrades to "accepted, EOSE, no event", or the persisted index keeps a membership the live connection no longer has (leaks storage and resurrects dead subscriptions). Cached info events follow the same rule as any other event: they reach a `#p` filter only through a real `p` tag, and only the author key (`info:<author>`) is comparable, so an app's pubkey resolves to nothing.
 8. **Alarms are one-shot**: the idle sweep re-arms itself inside `alarm()` and the accept path arms it when none is pending. Dropping either half leaves connections that are accepted once and never swept — the case this sweep exists to close. `CONN_SWEEP_SECONDS=0` switches the alarm off, and with it the orphan and info cache sweeps; `CONN_IDLE_TIMEOUT_SECONDS=0` skips only the idle sweep. The functional test suite sets both to 0 so its own sockets are not swept mid-test.
-9. **Info cache is bounded on purpose**: `INFO_CACHE_MAX_UNPINNED` / `INFO_CACHE_TTL_SECONDS` bound the unpinned `info:` events and the subscription limits bound the pinned ones (one per subscription in `conn:`, ADR 0003); together they are the only thing keeping the family from growing forever, since anyone may publish a `kind` 13194 event. All of it runs in one `trim_info_cache` pass (paged `list_page("info:", ...)`, then `list_page("conn:", ...)` for the pins), so a new bound must go there rather than into a separate pass. A failed listing of either evicts nothing. Do not take pins from `pk:` or from memory: see the ADR for why. Unit tests set `info_ttl_seconds: 0` (`test_limits()`) because fixtures publish `created_at: 1000` against a pinned clock of 1_700_000_000 — leaving the default TTL on would expire every fixture. Tests that mean to test expiry set the TTL and `set_test_time` explicitly.
+9. **Info cache is bounded on purpose**: `WALLET_INFO_CACHE_MAX_UNPINNED` / `WALLET_INFO_CACHE_TTL_SECONDS` bound the unpinned `info:` events and the subscription limits bound the pinned ones (one per subscription in `conn:`, ADR 0003); together they are the only thing keeping the family from growing forever, since anyone may publish a `kind` 13194 event. All of it runs in one `WalletInfoCache::trim` pass (paged `list_page("info:", ...)`, then `list_page("conn:", ...)` for the pins), so a new bound must go there rather than into a separate pass. A failed listing of either evicts nothing. Do not take pins from `pk:` or from memory: see the ADR for why. Unit tests set `info_ttl_seconds: 0` (`test_limits()`) because fixtures publish `created_at: 1000` against a pinned clock of 1_700_000_000 — leaving the default TTL on would expire every fixture. Tests that mean to test expiry set the TTL and `set_test_time` explicitly.
 
 ## Agent skills
 

@@ -56,6 +56,8 @@ Rejected:
   `INFO_CACHE_SWEEP_SECONDS` (default 3600) rather than on every alarm, which
   cost 1,440 × (info events + connections) rows read a day. The cap is still
   enforced on publish; expiry may wait up to that interval.
+  Amended 2026-12-16: every `INFO_CACHE_*` setting is now named
+  `WALLET_INFO_CACHE_*`; the old names are not read.
 - `INFO_CACHE_MAX_EVENTS` is no longer read; a deployment that set it in the
   dashboard must rename it.
 - Right after a wake or a `REQ` that names a pubkey, an expired event of a

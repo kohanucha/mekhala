@@ -5,6 +5,7 @@
 //! - [`nip_01`]: wire messages between client and relay
 //! - [`engine`]: relay state machine on top of the [`wallet_registry`]
 //! - [`wallet_registry`]: subscription registry with DO-storage persistence
+//! - [`wallet_info_cache`]: cached wallet info events, owned by the registry
 //! - [`error`], [`limits`]: shared error type and relay ceilings
 //!
 //! NIP-47 content is never decrypted here: the relay checks signatures and
@@ -17,6 +18,7 @@ pub mod filter;
 pub mod limits;
 pub mod nip_01;
 pub mod tag;
+pub mod wallet_info_cache;
 pub mod wallet_registry;
 
 pub use error::{RelayError, Result, StorageError};

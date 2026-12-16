@@ -56,21 +56,21 @@ pub fn test_limits() -> Limits {
 
 pub struct MockStorage {
     pub data: Arc<Mutex<HashMap<String, Value>>>,
-    pub fail_put_batch: bool,
+    pub fail_put_batch: Cell<bool>,
 }
 
 impl MockStorage {
     pub fn new() -> Self {
         Self {
             data: Arc::new(Mutex::new(HashMap::new())),
-            fail_put_batch: false,
+            fail_put_batch: false.into(),
         }
     }
 
     pub fn with_fail() -> Self {
         Self {
             data: Arc::new(Mutex::new(HashMap::new())),
-            fail_put_batch: true,
+            fail_put_batch: true.into(),
         }
     }
 }
@@ -98,7 +98,7 @@ impl Storage for MockStorage {
         &self,
         entries: HashMap<String, Value>,
     ) -> Result<(), crate::nostr::StorageError> {
-        if self.fail_put_batch {
+        if self.fail_put_batch.get() {
             return Err(crate::nostr::StorageError::from("mock storage unavailable"));
         }
         if entries.len() > crate::nostr::wallet_registry::MAX_STORAGE_BATCH {
@@ -211,4 +211,17 @@ pub async fn seed_subscription(
         }),
     );
     storage.put_batch(entries).await.unwrap();
+}
+
+/// A filter for every event `pk` signs.
+pub fn authors_filter(pk: &str) -> Filter {
+    Filter {
+        authors: Some(vec![pk.into()]),
+        ..Default::default()
+    }
+}
+
+/// Every key in storage, in no particular order.
+pub fn stored_keys(storage: &MockStorage) -> Vec<String> {
+    storage.data.lock().unwrap().keys().cloned().collect()
 }

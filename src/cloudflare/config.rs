@@ -60,18 +60,28 @@ impl CloudflareConfig {
             ),
             max_unpinned_info_events: parse_var(
                 &read,
-                "INFO_CACHE_MAX_UNPINNED",
+                "WALLET_INFO_CACHE_MAX_UNPINNED",
                 1_000,
                 &mut unparsed,
             ),
-            info_ttl_seconds: parse_var(&read, "INFO_CACHE_TTL_SECONDS", 2_592_000, &mut unparsed),
+            info_ttl_seconds: parse_var(
+                &read,
+                "WALLET_INFO_CACHE_TTL_SECONDS",
+                2_592_000,
+                &mut unparsed,
+            ),
             orphan_sweep_seconds: parse_var(
                 &read,
                 "CONN_ORPHAN_SWEEP_SECONDS",
                 3_600,
                 &mut unparsed,
             ),
-            info_sweep_seconds: parse_var(&read, "INFO_CACHE_SWEEP_SECONDS", 3_600, &mut unparsed),
+            info_sweep_seconds: parse_var(
+                &read,
+                "WALLET_INFO_CACHE_SWEEP_SECONDS",
+                3_600,
+                &mut unparsed,
+            ),
             message_rate_limit_per_minute: parse_var(
                 &read,
                 "CONN_MAX_MESSAGES_PER_MINUTE",
