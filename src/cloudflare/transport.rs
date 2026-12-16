@@ -228,10 +228,7 @@ impl DurableObject for CloudflareTransport {
     async fn alarm(&self) -> Result<Response> {
         log_debug!("→ alarm handler invoked");
         self.sweep_idle_connections().await;
-        // Orphans first: a dead connection's stored subscriptions still pin
-        // info events until its `conn:` state is gone.
-        self.sweep_orphaned_connections().await;
-        self.sweep_info_cache().await;
+        self.sweep_storage().await;
         self.rearm_sweep().await;
         Response::empty()
     }
@@ -340,26 +337,6 @@ impl CloudflareTransport {
         );
         let _ = websocket.close(Some(1008), Some("message rate limit"));
         false
-    }
-
-    /// Keeps the cached wallet info family bounded, at most once per
-    /// `INFO_CACHE_SWEEP_SECONDS`. It
-    /// lists every `info:` and `conn:` key, so running it on every alarm would
-    /// cost 1,440 listings a day; the cap is also enforced on publish.
-    async fn sweep_info_cache(&self) {
-        let mut engine = self.engine.lock().await;
-        let interval = self.config.info_sweep_seconds;
-        if !engine.info_sweep_due(interval).await {
-            return;
-        }
-
-        let removed = engine.prune_info_cache().await;
-        if removed > 0 {
-            log_info!("info cache: {} entries swept", removed);
-        }
-        // Recorded even after a failed listing: the cap is also enforced on
-        // publish, so a retry one interval later only delays expiry.
-        engine.record_info_sweep(interval).await;
     }
 
     /// `None` when the block of ids cannot be read or saved: guessing would
@@ -610,10 +587,9 @@ impl CloudflareTransport {
         }
     }
 
-    /// Removes the stored state of connections whose socket was dropped
-    /// without a close event (a deploy, an eviction or a crash), at most once
-    /// per `CONN_ORPHAN_SWEEP_SECONDS`.
-    async fn sweep_orphaned_connections(&self) {
+    /// Runs the orphan sweep and the info cache trim
+    /// (see `NostrEngine::run_maintenance`).
+    async fn sweep_storage(&self) {
         // Holding the engine lock keeps a new connection from saving state
         // between reading the live sockets and comparing them with storage.
         let mut engine = self.engine.lock().await;
@@ -625,7 +601,11 @@ impl CloudflareTransport {
             .map(|attachment| attachment.id)
             .collect();
         let removed = engine
-            .prune_orphaned_connections(&live, self.config.orphan_sweep_seconds)
+            .run_maintenance(
+                &live,
+                self.config.orphan_sweep_seconds,
+                self.config.info_sweep_seconds,
+            )
             .await;
         if removed > 0 {
             log_info!(

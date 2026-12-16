@@ -85,7 +85,8 @@ eviction (part of the cache is not the cache, and part of the connections
 could leave a live wallet unpinned) and the hints stay as they were.
 `Storage::list_page` returns `Err` for that, never an empty page.
 
-The alarm runs the orphan sweep before the trim, so a connection dropped
+`NostrEngine::run_maintenance`, which the alarm calls, runs the orphan sweep
+before the trim, so a connection dropped
 without a close (a deploy) stops pinning once its state is removed. Until
 then, at most `CONN_ORPHAN_SWEEP_SECONDS`, it still pins; with that sweep off
 (`0`) it pins until an event wakes it, and the Durable Object logs a warning

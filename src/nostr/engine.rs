@@ -331,36 +331,31 @@ impl<S: Storage> NostrEngine<S> {
         self.registry.on_terminate(id).await;
     }
 
-    /// Removes the stored state of connections whose socket is gone without
-    /// a close event (see `WalletRegistry::prune_orphaned_connections`);
-    /// returns how many were removed.
-    pub async fn prune_orphaned_connections(
+    /// Runs the storage sweeps that are due and returns how many orphaned
+    /// connections were removed. `live` holds the ids of the sockets that
+    /// still exist.
+    ///
+    /// An `orphan_interval` of 0 disables the orphan sweep; an `info_interval`
+    /// of 0 trims the info cache on every call.
+    pub async fn run_maintenance(
         &mut self,
-        live: &std::collections::HashSet<u32>,
-        interval: u64,
+        live: &HashSet<u32>,
+        orphan_interval: u64,
+        info_interval: u64,
     ) -> usize {
-        self.registry
-            .prune_orphaned_connections(live, interval)
-            .await
-    }
-
-    /// Drops cached wallet info events that are too old or beyond the cache
-    /// cap; returns how many were removed. The idle sweep calls this so the
-    /// cache cleans itself up while the object is awake.
-    pub async fn prune_info_cache(&mut self) -> usize {
-        self.registry.trim_info_cache().await
-    }
-
-    /// Whether the alarm's info cache sweep is due (see
-    /// `WalletRegistry::info_sweep_due`).
-    pub async fn info_sweep_due(&self, interval: u64) -> bool {
-        self.registry.info_sweep_due(interval).await
-    }
-
-    /// Records that the info cache sweep ran (see
-    /// `WalletRegistry::record_info_sweep`).
-    pub async fn record_info_sweep(&self, interval: u64) {
-        self.registry.record_info_sweep(interval).await;
+        // Orphans first: a dead connection's stored subscriptions still pin
+        // info events until its `conn:` state is gone.
+        let orphans = self
+            .registry
+            .prune_orphaned_connections(live, orphan_interval)
+            .await;
+        if self.registry.info_sweep_due(info_interval).await {
+            self.registry.trim_info_cache().await;
+            // Recorded even after a failed listing: the cap is also enforced
+            // on publish, so a retry one interval later only delays expiry.
+            self.registry.record_info_sweep(info_interval).await;
+        }
+        orphans
     }
 
     /// Restores the connection's subscriptions from storage into the live
