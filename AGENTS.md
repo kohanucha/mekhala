@@ -53,7 +53,7 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
   to the log; without it only warnings and errors are written, so routine
   lines cannot use up the Workers Logs daily quota. The test harness sets it.
 - `CONN_MAX_TOTAL` - optional, default: 100
-- `CONN_MAX_PER_IP` - optional, default: 5, `0` disables (see
+- `CONN_MAX_PER_IP` - optional, default: 10, `0` disables (see
   `docs/design/connection-admission.md`)
 - `CONN_MAX_PER_ASN` - optional, default: 20, `0` disables
 - `CONN_MAX_MESSAGES_PER_MINUTE` - optional, default: 120, `0` disables (see

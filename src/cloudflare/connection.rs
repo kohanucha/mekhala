@@ -63,7 +63,8 @@ pub struct AdmissionLimits {
 pub enum Admission {
     /// There is room for the connection.
     Accept,
-    /// The client's address tag already holds its share.
+    /// The client's address tag already holds its share; one of its own
+    /// connections has to be closed first.
     IpAtCapacity,
     /// The client's network already holds its share.
     AsnAtCapacity,
@@ -79,18 +80,8 @@ pub fn admit(
     candidate: &Attachment,
     limits: &AdmissionLimits,
 ) -> Admission {
-    if limits.per_ip > 0 {
-        if let Some(tag) = candidate.ip_tag.as_deref() {
-            let used = existing
-                .iter()
-                .filter(|other| other.ip_tag.as_deref() == Some(tag))
-                .count();
-            if used >= limits.per_ip {
-                return Admission::IpAtCapacity;
-            }
-        }
-    }
-
+    // Before the address: a full address may close one of its own connections
+    // to get in, and this cap bounds how many closing ones that can leave.
     if limits.per_asn > 0 {
         if let Some(asn) = candidate.asn {
             let used = existing
@@ -99,6 +90,18 @@ pub fn admit(
                 .count();
             if used >= limits.per_asn {
                 return Admission::AsnAtCapacity;
+            }
+        }
+    }
+
+    if limits.per_ip > 0 {
+        if let Some(tag) = candidate.ip_tag.as_deref() {
+            let used = existing
+                .iter()
+                .filter(|other| other.ip_tag.as_deref() == Some(tag))
+                .count();
+            if used >= limits.per_ip {
+                return Admission::IpAtCapacity;
             }
         }
     }

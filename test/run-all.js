@@ -25,6 +25,7 @@ import * as sweeps from "./suites/private/sweeps.test.js";
 /** Shared tests, in the order they run. Some leave state others build on. */
 const SHARED = [
   websocket.testWebSocketMessageDelivery,
+  websocket.testCloseIsAnswered,
   infoEvents.testInfoEventRetrieval,
   infoEvents.testAppAliasInfoNotReplayed,
   http.testAuth,
@@ -70,6 +71,7 @@ const SHARED = [
 const PRIVATE = [
   admission.testMaxConnections,
   admission.testPerAddressLimits,
+  admission.testFullAddressClosesItsIdleConnection,
   sweeps.testIdleConnectionSweep,
   admission.testConnectionEviction,
   admission.testSilentClientFreesItsSlot,

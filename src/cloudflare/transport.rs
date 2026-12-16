@@ -29,6 +29,11 @@ use worker::{
 /// connection may be closed as idle up to this much early.
 const ATTACHMENT_REFRESH_SECONDS: u64 = 30;
 
+/// How long a connection must have been idle before it may be closed for a new
+/// one from the same address: enough to send a first `REQ` after connecting.
+/// Shorter than `CONN_EVICT_MIN_IDLE_SECONDS`, which can affect other clients.
+const ADDRESS_EVICT_MIN_IDLE_SECONDS: u64 = 2;
+
 /// Largest text frame the relay reads; a larger one gets a `NOTICE`.
 const MAX_FRAME_BYTES: usize = 128 * 1024;
 
@@ -289,6 +294,11 @@ impl DurableObject for CloudflareTransport {
             was_clean
         );
         self.handle_disconnect(&ws).await;
+        // The runtime does not answer the close of a hibernatable socket. The
+        // client's code is not echoed: some, such as 1005, cannot be sent.
+        if let Err(e) = ws.close(Some(1000), None::<&str>) {
+            log_debug!("close reply failed: {}", e);
+        }
         Ok(())
     }
 
@@ -411,30 +421,39 @@ impl CloudflareTransport {
         };
 
         let admission = admit(&existing, open, &candidate, &limits);
-        match admission {
-            Admission::Accept | Admission::Full => {}
-            Admission::IpAtCapacity => {
-                log_warn!(
-                    "✗ connection rejected: address limit {} reached",
-                    limits.per_ip
-                );
-                return Response::error("Too Many Requests", 429);
-            }
-            Admission::AsnAtCapacity => {
-                log_warn!(
-                    "✗ connection rejected: network limit {} reached",
-                    limits.per_asn
-                );
-                return Response::error("Too Many Requests", 429);
-            }
+        if admission == Admission::AsnAtCapacity {
+            log_warn!(
+                "✗ connection rejected: network limit {} reached",
+                limits.per_asn
+            );
+            return Response::error("Too Many Requests", 429);
         }
 
-        // Before reclaiming a slot, so a failed reservation evicts no one.
+        // Before taking an id, so a refused client costs no storage write.
+        if admission == Admission::IpAtCapacity
+            && !self
+                .reclaim_idle_slot(
+                    now,
+                    ADDRESS_EVICT_MIN_IDLE_SECONDS,
+                    candidate.ip_tag.as_deref(),
+                )
+                .await
+        {
+            log_warn!(
+                "✗ connection rejected: address limit {} reached",
+                limits.per_ip
+            );
+            return Response::error("Too Many Requests", 429);
+        }
+
+        // Before reclaiming another client's slot, so a failed reservation
+        // evicts no one.
         let Some(connection_id) = self.allocate_id().await else {
             return Response::error("Service Unavailable", 503);
         };
 
-        if admission == Admission::Full && !self.reclaim_idle_slot(now).await {
+        let min_idle = u64::try_from(self.config.evict_min_idle_seconds).unwrap_or(u64::MAX);
+        if admission == Admission::Full && !self.reclaim_idle_slot(now, min_idle, None).await {
             log_warn!(
                 "✗ connection rejected: max={} connections reached",
                 limits.total
@@ -482,17 +501,17 @@ impl CloudflareTransport {
     }
 
     /// Closes the longest-idle connection that holds no subscription to make
-    /// room for a new one; returns whether a slot was freed.
+    /// room for a new one; returns whether a slot was freed. With an `ip_tag`,
+    /// only connections of that address are considered.
     ///
     /// A connection with subscriptions is never evicted: that is exactly the
     /// client the relay exists for. Candidates are considered oldest first
-    /// and only past `CONN_EVICT_MIN_IDLE_SECONDS`, so a client that just
-    /// connected still has time to subscribe.
+    /// and only past `min_idle` seconds, so a client that just connected still
+    /// has time to subscribe.
     ///
     /// Every candidate may be checked: a subscribed one is read from storage
     /// only the first time after a wake, then answered from memory.
-    async fn reclaim_idle_slot(&self, now: u64) -> bool {
-        let min_idle = u64::try_from(self.config.evict_min_idle_seconds).unwrap_or(u64::MAX);
+    async fn reclaim_idle_slot(&self, now: u64, min_idle: u64, ip_tag: Option<&str>) -> bool {
         // Order and eligibility both use the merged activity time: an
         // attachment can lag the memory record by up to the refresh interval,
         // and sorting on it alone could hide the real oldest candidate.
@@ -500,6 +519,7 @@ impl CloudflareTransport {
             .open_sockets()
             .iter()
             .filter_map(attachment_of)
+            .filter(|attachment| ip_tag.is_none() || attachment.ip_tag.as_deref() == ip_tag)
             .map(|attachment| (self.idle_since(&attachment), attachment.id))
             .collect();
         candidates.sort_unstable();
@@ -515,18 +535,19 @@ impl CloudflareTransport {
                 continue;
             }
 
-            let ws = self
-                .state
-                .get_websockets()
+            // Another newcomer may have taken this slot while the lock was held.
+            let Some(ws) = self
+                .open_sockets()
                 .into_iter()
-                .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id));
+                .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id))
+            else {
+                continue;
+            };
             engine.on_terminate(id).await;
             self.connections.borrow_mut().remove(id);
             drop(engine);
 
-            if let Some(ws) = ws {
-                let _ = ws.close(Some(1000), Some("connection slot reclaimed"));
-            }
+            let _ = ws.close(Some(1000), Some("connection slot reclaimed"));
             log_info!(
                 "- conn={} evicted: idle {}s with no subscriptions",
                 id,

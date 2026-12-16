@@ -5,9 +5,13 @@ How the relay decides which WebSocket upgrades it accepts, and how it removes co
 Every WebSocket upgrade passes three gates in
 `CloudflareTransport::accept_new_connection`, in this order:
 
-1. `CONN_MAX_PER_IP` — connections sharing one address tag. An IPv6 tag covers
-   the /64, since one client can use every address in it.
-2. `CONN_MAX_PER_ASN` — connections sharing one autonomous system.
+1. `CONN_MAX_PER_ASN` — connections sharing one autonomous system.
+2. `CONN_MAX_PER_IP` — connections sharing one address tag. An IPv6 tag covers
+   the /64, since one client can use every address in it. On reaching it, the
+   longest-idle connection **of that address** that holds no subscription is
+   closed, once idle for 2 s; with none the upgrade gets 429. Alby Go opens a
+   connection on every wallet switch and leaves the old one open, so refusing
+   locked the user out until the idle sweep ran.
 3. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
    connection **that holds no subscription** is closed to free a slot (only
    when it has been idle at least `CONN_EVICT_MIN_IDLE_SECONDS`); with no such
@@ -20,7 +24,9 @@ Every WebSocket upgrade passes three gates in
    `get_websockets()` as closing until the client answers, which a client
    that lost its network never does: counting it would keep its slot, and
    eviction would pick it again instead of a client that can be closed. The
-   first two caps do count closing sockets, so one client cannot pile them up.
+   first two caps do count closing sockets. The network cap is checked before
+   an address may close one of its own, so one client cannot pile them up;
+   with `CONN_MAX_PER_ASN=0` nothing bounds them.
    Frames from a closing socket are dropped, so it cannot use the relay above
    the cap.
 
@@ -41,6 +47,9 @@ by the Durable Object alarm (`alarm()`), which re-arms itself every
 sweep: the alarm keeps running the orphan and info cache sweeps.
 `CONN_SWEEP_SECONDS=0` turns the alarm off, and the Durable Object logs a
 warning when it starts.
+
+When a client closes, `websocket_close` answers with 1000. The runtime does not
+do it for a hibernatable socket, and the client would wait 10 s and see 1006.
 
 ## Connections lost without a close
 
