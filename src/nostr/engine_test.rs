@@ -1889,10 +1889,10 @@ fn test_forged_info_event_is_refused_and_not_cached() {
     });
 }
 
-/// An info event reaches a live subscriber, even one older than the cached
-/// event: it is routed like any event but does not replace the cache.
+/// Anyone can send a wallet's older info event again, so it must not reach
+/// live subscribers any more than it may replace the cache.
 #[test]
-fn test_info_events_reach_live_subscribers_even_when_not_cached() {
+fn test_superseded_info_event_is_not_sent_to_live_subscribers() {
     futures::executor::block_on(async {
         let now = 1_700_000_000;
         set_test_time(now);
@@ -1916,13 +1916,17 @@ fn test_info_events_reach_live_subscribers_even_when_not_cached() {
         set_test_time(now);
         let responses = handle_typed(&mut engine, 1, ClientMessage::Event(older.clone())).await;
         assert_eq!(ok_response(&responses), (true, String::new()));
-        assert_eq!(
-            replay_events(&responses),
-            vec![("info".to_string(), older.id)]
-        );
+        assert_eq!(replay_events(&responses), vec![]);
 
         let cached = engine.registry.info.get(pk).await.unwrap();
         assert_eq!(cached.id, newer.id);
+
+        // The current event sent again is still current.
+        let responses = handle_typed(&mut engine, 1, ClientMessage::Event(newer.clone())).await;
+        assert_eq!(
+            replay_events(&responses),
+            vec![("info".to_string(), newer.id)]
+        );
     });
 }
 
@@ -2102,5 +2106,132 @@ fn test_ok_comes_before_the_delivered_event() {
             ),
             "{sends:?}"
         );
+    });
+}
+
+/// Contents of the events `responses` deliver to `id`, in order.
+fn delivered(responses: &[EngineResponse], id: u32) -> Vec<&str> {
+    responses
+        .iter()
+        .filter(|r| r.recipient_id == id)
+        .filter_map(|r| match &r.message {
+            RelayMessage::Event(_, event) => Some(event.content.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An unsigned info event whose content names it.
+fn info_at(pubkey: &str, content: &str, created_at: u64) -> Event {
+    Event {
+        id: hex_key(content),
+        pubkey: pubkey.into(),
+        created_at,
+        kind: 13194,
+        tags: vec![],
+        content: content.into(),
+        sig: "sig".into(),
+    }
+}
+
+#[test]
+fn test_replay_applies_each_filter_limit_on_its_own() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let (a, b) = (hex_key("wallet a"), hex_key("wallet b"));
+        engine.registry.info.cache(info_at(&a, "a", 2_000)).await;
+        engine.registry.info.cache(info_at(&b, "b", 1_000)).await;
+        let info = |author: &String, limit| Filter {
+            kinds: Some(vec![13194]),
+            authors: Some(vec![author.clone()]),
+            limit,
+            ..Default::default()
+        };
+        let responses_only = Filter {
+            kinds: Some(vec![23195]),
+            authors: Some(vec![a.clone()]),
+            limit: Some(0),
+            ..Default::default()
+        };
+
+        let filters = vec![info(&a, None), responses_only.clone()];
+        let responses = engine.process_req(1, "s".into(), filters).await;
+        assert_eq!(delivered(&responses, 1), ["a"]);
+
+        let filters = vec![info(&a, Some(0)), info(&b, Some(1))];
+        let responses = engine.process_req(1, "s".into(), filters).await;
+        assert_eq!(delivered(&responses, 1), ["b"]);
+
+        // An event two filters pick is sent once.
+        let filters = vec![info(&a, Some(1)), info(&a, None)];
+        let responses = engine.process_req(1, "s".into(), filters).await;
+        assert_eq!(delivered(&responses, 1), ["a"]);
+    });
+}
+
+#[test]
+fn test_replay_limit_keeps_the_newest_events() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let wallets = [("old", 1_000), ("newest", 3_000), ("middle", 2_000)];
+        for (name, created_at) in wallets {
+            let info = info_at(&hex_key(name), name, created_at);
+            engine.registry.info.cache(info).await;
+        }
+        let mut filter = Filter {
+            kinds: Some(vec![13194]),
+            authors: Some(wallets.iter().map(|(name, _)| hex_key(name)).collect()),
+            limit: Some(2),
+            ..Default::default()
+        };
+
+        let responses = engine
+            .process_req(1, "s".into(), vec![filter.clone()])
+            .await;
+        assert_eq!(delivered(&responses, 1), ["newest", "middle"]);
+
+        filter.limit = None;
+        let responses = engine.process_req(1, "s".into(), vec![filter]).await;
+        assert_eq!(delivered(&responses, 1), ["newest", "middle", "old"]);
+    });
+}
+
+#[test]
+fn test_kind_5_deletion_by_address_removes_only_what_it_names() {
+    futures::executor::block_on(async {
+        let wallet = hex_key("wallet");
+        let other = hex_key("other");
+        let tag = |name: &str, value: String| Tag::Other(name.into(), vec![value.into()]);
+        let cases = [
+            (vec![tag("a", format!("30023:{wallet}:post"))], true),
+            (vec![tag("a", format!("13194:{other}:"))], true),
+            (vec![tag("a", format!("13194:{wallet}:"))], false),
+            (vec![tag("a", format!("13194:{wallet}"))], false),
+            // Any other tag names nothing, so the deletion still applies.
+            (vec![tag("client", "app".into())], false),
+            (
+                vec![
+                    tag("a", format!("30023:{wallet}:post")),
+                    tag("k", "30023".into()),
+                ],
+                true,
+            ),
+        ];
+        for (tags, kept) in cases {
+            let mut engine = new_test_engine();
+            engine
+                .registry
+                .info
+                .cache(info_at(&wallet, "info", 1_000))
+                .await;
+            let label = format!("{tags:?}");
+            let deletion = Event {
+                kind: 5,
+                tags,
+                ..info_at(&wallet, "deletion", 2_000)
+            };
+            route_verified(&mut engine, 1, deletion).await;
+            assert_eq!(has_info(&mut engine, &wallet).await, kept, "{label}");
+        }
     });
 }

@@ -97,14 +97,22 @@ impl<S: Storage> WalletInfoCache<S> {
     }
 
     /// Applies a kind `5` deletion to the info event of its author: by event
-    /// id when it has `e` tags, otherwise when it names kind 13194 or no kind.
+    /// id when it has `e` tags, otherwise when an `a` or `k` tag names it or
+    /// the deletion has neither.
     pub async fn apply_deletion(&mut self, deletion: &Event) {
         let author = &deletion.pubkey;
         let event_ids: Vec<&str> = deletion.tags.iter().filter_map(Tag::event_id).collect();
 
         if event_ids.is_empty() {
             let kinds: Vec<u64> = deletion.tags.iter().filter_map(Tag::kind_value).collect();
-            if kinds.is_empty() || kinds.contains(&13194) {
+            let addresses: Vec<&str> = deletion.tags.iter().filter_map(Tag::address).collect();
+            let info_address = format!("13194:{author}");
+            if kinds.contains(&13194)
+                || addresses
+                    .iter()
+                    .any(|address| address.trim_end_matches(':') == info_address)
+                || (kinds.is_empty() && addresses.is_empty())
+            {
                 // NIP-09: only versions up to the deletion's `created_at`, so a
                 // replayed old deletion cannot remove a later info event.
                 let cached = self.get(author).await;
@@ -163,7 +171,11 @@ impl<S: Storage> WalletInfoCache<S> {
     /// they name the app the wallet is announcing itself to, and the relay
     /// does not treat them as a discovery path. A `#p`-only `REQ` therefore
     /// only matches an event whose author is that pubkey.
-    pub async fn cache(&mut self, event: Event) {
+    ///
+    /// Returns `false` when a newer event of the author is cached: this one is
+    /// out of date and must not reach subscribers. A failed read or write
+    /// returns `true`, since nothing says the event is old.
+    pub async fn cache(&mut self, event: Event) -> bool {
         log_debug!("persist info: pk={}", short(&event.pubkey, 8));
 
         // The author has at most one info event. A republish must drop the
@@ -176,17 +188,14 @@ impl<S: Storage> WalletInfoCache<S> {
                 Err(e) => {
                     // Without the previous event, an older one could replace it.
                     log_error!("info not cached, previous unreadable: {}", e);
-                    return;
+                    return true;
                 }
             },
         };
 
-        if previous
-            .as_ref()
-            .is_some_and(|previous| !replaces(&event, previous))
-        {
+        if let Some(previous) = previous.as_ref().filter(|old| !replaces(&event, old)) {
             log_debug!("info ignored: not newer than the cached event");
-            return;
+            return previous.id == event.id;
         }
 
         let mut entries = HashMap::new();
@@ -206,7 +215,7 @@ impl<S: Storage> WalletInfoCache<S> {
                 short(&event.pubkey, 8),
                 e
             );
-            return;
+            return true;
         }
         if let Some(previous) = &previous {
             self.storage
@@ -230,6 +239,7 @@ impl<S: Storage> WalletInfoCache<S> {
         if max > 0 && self.count.is_none_or(|count| count > limit) {
             self.trim().await;
         }
+        true
     }
 
     /// Records that one more info event is cached, when the count is known.

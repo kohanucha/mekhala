@@ -118,7 +118,9 @@ impl<S: Storage> NostrEngine<S> {
     pub async fn route_verified_event(&mut self, event: Event) -> Vec<EngineResponse> {
         if event.kind == 13194 {
             log_info!("info cached: pk={}", short(&event.pubkey, 8));
-            self.registry.info.cache(event.clone()).await;
+            if !self.registry.info.cache(event.clone()).await {
+                return Vec::new();
+            }
         } else if event.kind == 5 {
             self.registry.info.apply_deletion(&event).await;
         }
@@ -219,8 +221,6 @@ impl<S: Storage> NostrEngine<S> {
             )];
         }
 
-        let global_limit = filters.iter().filter_map(|f| f.limit).min();
-
         // One read per wallet, however many filters name it. Each author has
         // one cached event, so distinct keys never replay the same event.
         let mut seen = HashSet::new();
@@ -229,26 +229,33 @@ impl<S: Storage> NostrEngine<S> {
             .flat_map(Filter::pubkeys)
             .filter(|pk| seen.insert(pk.clone()))
             .collect();
+        let mut cached = Vec::new();
         for pk in pubkeys {
             if let Some(info_event) = self.registry.info.get(&pk).await {
-                if filters.iter().any(|f| f.matches(&info_event)) {
-                    log_debug!("info hit: pk={} sub={}", short(&pk, 8), short(&sub_id, 16));
-                    responses.push(EngineResponse::send(
-                        id,
-                        RelayMessage::Event(sub_id.clone(), info_event),
-                    ));
-                }
+                log_debug!("info hit: pk={} sub={}", short(&pk, 8), short(&sub_id, 16));
+                cached.push(info_event);
             } else {
                 log_debug!("info miss: pk={} sub={}", short(&pk, 8), short(&sub_id, 16));
             }
         }
 
-        if let Some(limit) = global_limit {
-            // NIP-01 `limit`: replay at most this many cached info events.
-            // `responses` only holds those events at this point.
-            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            responses.truncate(limit);
+        // NIP-01: newest first, and a `limit` counts only its own filter's
+        // events. An event several filters pick is sent once.
+        cached.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        let mut picked = HashSet::new();
+        for filter in &filters {
+            let limit = filter
+                .limit
+                .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            let matching = cached.iter().filter(|event| filter.matches(event));
+            picked.extend(matching.take(limit).map(|event| event.id.clone()));
         }
+        cached.retain(|event| picked.contains(&event.id));
+        responses.extend(
+            cached
+                .into_iter()
+                .map(|event| EngineResponse::send(id, RelayMessage::Event(sub_id.clone(), event))),
+        );
 
         responses.push(EngineResponse::send(id, RelayMessage::Eose(sub_id)));
         responses
