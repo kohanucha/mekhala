@@ -692,11 +692,13 @@ impl CloudflareTransport {
 
     async fn handle_disconnect(&self, ws: &WebSocket) {
         let mut engine = self.engine.lock().await;
-        if let Some(id) = self.wake_up_with_handler(ws, &mut engine).await {
-            log_info!("- conn={} disconnected", id);
-            engine.on_terminate(id).await;
-            self.connections.borrow_mut().remove(id);
-        }
+        let Some(id) = self.connections.borrow().identify(ws) else {
+            log_warn!("disconnect: identify failed for ws");
+            return;
+        };
+        log_info!("- conn={} disconnected", id);
+        engine.on_terminate(id).await;
+        self.connections.borrow_mut().remove(id);
     }
 
     async fn process_responses(

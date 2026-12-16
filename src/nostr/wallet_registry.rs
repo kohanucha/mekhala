@@ -780,7 +780,15 @@ impl<S: Storage> WalletRegistry<S> {
 
     /// Final teardown: drops live index entries and deletes persisted state
     /// (`conn:<id>` plus its `pk:`/`eid:`/`etag:` memberships).
-    pub async fn on_terminate(&mut self, id: u32) {
+    ///
+    /// Loads the connection itself, since only `conn:<id>` names those keys
+    /// after hibernation. If it cannot be read nothing is removed and this
+    /// returns `false`: the orphan sweep tries again later.
+    pub async fn on_terminate(&mut self, id: u32) -> bool {
+        if let Err(e) = self.load(id).await {
+            log_error!("terminate: conn={} unreadable, state kept: {}", id, e);
+            return false;
+        }
         let keys = referenced_keys(&self.index.get_subscriptions(id));
 
         self.index.disconnect(id);
@@ -792,6 +800,7 @@ impl<S: Storage> WalletRegistry<S> {
         self.storage
             .delete_batch(vec![format!("conn:{}", id)])
             .await;
+        true
     }
 
     /// Caches a wallet-service info event in memory and in storage:
@@ -1167,13 +1176,7 @@ impl<S: Storage> WalletRegistry<S> {
         };
         let mut complete = true;
         for &id in &orphans {
-            // Loaded first so `on_terminate` knows which routing keys to clean.
-            if let Err(e) = self.load(id).await {
-                log_error!("orphan sweep: conn={} unreadable: {}", id, e);
-                complete = false;
-                continue;
-            }
-            self.on_terminate(id).await;
+            complete &= self.on_terminate(id).await;
         }
         if complete && orphans.len() < ORPHAN_SWEEP_LIMIT {
             let entries = HashMap::from([(ORPHAN_SWEEP_KEY.to_string(), Value::from(now))]);

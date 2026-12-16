@@ -3593,6 +3593,64 @@ fn test_orphan_sweep_skips_unreadable_connections() {
     });
 }
 
+/// After hibernation only storage knows which routing keys name the
+/// connection; a caller need not load it before ending it.
+#[test]
+fn test_on_terminate_without_a_load_removes_every_routing_key() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        for id in [1, 2] {
+            registry
+                .subscribe(id, "s".into(), authors_of(&["shared"]))
+                .await
+                .unwrap();
+        }
+        registry
+            .subscribe(1, "own".into(), authors_of(&["own"]))
+            .await
+            .unwrap();
+        let mut registry = simulate_hibernation(&registry.storage).await;
+
+        assert!(registry.on_terminate(1).await);
+
+        let data = registry.storage.data.lock().unwrap();
+        assert!(!data.contains_key("conn:1"));
+        assert!(!data.contains_key(&format!("pk:{}", hex_pk("own"))));
+        assert_eq!(
+            data[&format!("pk:{}", hex_pk("shared"))],
+            serde_json::json!([2])
+        );
+    });
+}
+
+/// Deleting `conn:` without knowing its routing keys would leave the id in
+/// them, so an unreadable connection is kept whole for the orphan sweep.
+#[test]
+fn test_on_terminate_keeps_an_unreadable_connection() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        registry
+            .subscribe(1, "s".into(), authors_of(&["wallet"]))
+            .await
+            .unwrap();
+        let (mut registry, fail) =
+            woken_with_failing_reads(&registry.storage, "conn:", test_limits());
+
+        assert!(!registry.on_terminate(1).await);
+        assert!(registry
+            .storage
+            .inner
+            .data
+            .lock()
+            .unwrap()
+            .contains_key("conn:1"));
+
+        fail.set(false);
+        assert!(registry.on_terminate(1).await);
+        assert_eq!(registry.storage.inner.data.lock().unwrap().len(), 0);
+    });
+}
+
 /// A connection already in memory is not read again.
 #[test]
 fn test_load_of_a_live_connection_reads_nothing() {
