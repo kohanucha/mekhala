@@ -102,9 +102,9 @@ Kind 13194 is replaceable (NIP-01), so `cache` only replaces the cached
 event with a newer one: a later `created_at` wins, and on a tie the lower id.
 Anyone who saw an older info event can send it again with its valid
 signature; without this rule it would roll the cache back to capabilities or
-an encryption the wallet no longer uses. An event that does not replace the
-cached one is still answered `OK true` and routed to live subscribers, but
-not stored; sending the cached event again costs no write.
+an encryption the wallet no longer uses. An older event is still answered
+`OK true`, but it is neither stored nor sent to live subscribers, who would be
+rolled back the same way. Sending the cached event again costs no write.
 
 Known limitation: a deletion (kind `5`) leaves nothing behind, so the deleted
 info event can be cached again by sending it once more. It then stays until it
@@ -113,8 +113,9 @@ pins its author. A tombstone in `info:<author>` would close that, at the cost of
 expire tombstones when both bounds are `0`; it was left out on purpose. A
 wallet's own new info event is unaffected, since it is signed with a later
 `created_at`: a deletion by `e` tag must name the cached event's id, and one
-by `k` tag (or no tag) removes only an event no later than its own
-`created_at` (NIP-09), so replaying an old deletion leaves it in place.
+by `a` or `k` tag (or neither) removes only an event no later than its own
+`created_at` (NIP-09), so replaying an old deletion leaves it in place. A
+deletion whose `a` and `k` tags name only other events leaves it too.
 
 Trade-off: TTL is measured against `created_at`, which the publisher controls.
 A wallet that republishes or stays subscribed keeps its entry; one that does

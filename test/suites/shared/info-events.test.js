@@ -312,7 +312,7 @@ export async function testInfoEventNotRolledBack() {
   const ws = new WebSocket(RELAY_URL);
 
   // Every send here is valid, including the older event sent again: it is
-  // accepted and routed, only not cached. `publish` throws on `OK false`.
+  // accepted, only not cached. `publish` throws on `OK false`.
   const send = (event) => publish(ws, event, 5000);
   const cached = async () =>
     (await query(ws, "rollback", { kinds: [13194], authors: [pk] }, 5000)).map((event) => event.id);

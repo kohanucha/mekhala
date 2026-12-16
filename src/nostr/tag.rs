@@ -40,6 +40,14 @@ impl Tag {
         }
     }
 
+    /// The `<kind>:<pubkey>:<d>` address if this is an `a` tag.
+    pub fn address(&self) -> Option<&str> {
+        match self {
+            Self::Other(name, values) if name == "a" => values.first().and_then(Value::as_str),
+            _ => None,
+        }
+    }
+
     /// The kind number if this is a `k` tag (accepts numeric or string
     /// forms).
     pub fn kind_value(&self) -> Option<u64> {
