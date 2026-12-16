@@ -18,12 +18,6 @@ fn limits(total: usize, per_ip: usize, per_asn: usize) -> AdmissionLimits {
 }
 
 #[test]
-fn test_send_unknown_id() {
-    let reg = ConnectionRegistry::new();
-    assert!(!reg.send(42, "msg"));
-}
-
-#[test]
 fn test_new_registry_empty() {
     let reg = ConnectionRegistry::new();
     assert!(reg.connections.is_empty());

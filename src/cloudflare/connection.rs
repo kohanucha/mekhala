@@ -168,24 +168,15 @@ impl ConnectionRegistry {
         Some(id)
     }
 
+    /// The open socket of `id`: from memory, or from the hibernated sockets
+    /// the runtime still lists. `None` means it is really gone.
     pub fn find_ws_by_id(&self, state: &State, id: u32) -> Option<WebSocket> {
-        for ws in state.get_websockets() {
-            if attachment_of(&ws).is_some_and(|attachment| attachment.id == id) {
-                return Some(ws);
-            }
-        }
-
-        self.connections.get(&id).cloned()
-    }
-
-    pub fn send(&self, id: u32, message: &str) -> bool {
-        match self.connections.get(&id) {
-            Some(ws) => {
-                let _ = ws.send_with_str(message);
-                true
-            }
-            None => false,
-        }
+        self.connections.get(&id).cloned().or_else(|| {
+            state
+                .get_websockets()
+                .into_iter()
+                .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id))
+        })
     }
 
     pub fn remove(&mut self, id: u32) {

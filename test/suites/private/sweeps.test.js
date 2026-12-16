@@ -92,7 +92,8 @@ export async function testOrphanedConnectionCleanup() {
       await wait(500);
       const removed = cleanups();
       check(removed.length === 1, `expected one immediate clean-up, saw ${removed.length}`);
-      check(!log().includes("send failed"), "an event was sent to a connection that no longer exists");
+      const deadId = removed[0].match(/conn=(\d+)/)[1];
+      check(!log().includes(`→ conn=${deadId} SEND`), "an event was sent to a connection that no longer exists");
       console.log("✅ The first event for a dead subscriber removed it; nothing was sent to it.");
       ws.close();
     });
