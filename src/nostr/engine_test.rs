@@ -40,7 +40,7 @@ async fn route_verified(
 
 /// Whether a wallet info event is cached for `pubkey`.
 async fn has_info(engine: &mut NostrEngine<MockStorage>, pubkey: &str) -> bool {
-    engine.registry.get_info(pubkey).await.is_some()
+    engine.registry.info.get(pubkey).await.is_some()
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn test_engine_info_event_routing() {
             sig: "sig1".into(),
         };
 
-        engine.process_info_event(event).await;
+        engine.registry.info.cache(event).await;
 
         assert!(has_info(&mut engine, "pk1").await);
     });
@@ -295,7 +295,7 @@ fn test_kind_5_deletion_with_e_tag() {
             content: String::new(),
             sig: "sig1".into(),
         };
-        engine.process_info_event(info_event.clone()).await;
+        engine.registry.info.cache(info_event.clone()).await;
         assert!(has_info(&mut engine, "alice").await);
 
         // Delete it via kind 5 with e-tag referencing the info event
@@ -308,7 +308,7 @@ fn test_kind_5_deletion_with_e_tag() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.process_deletion_event(&deletion_event).await;
+        engine.registry.info.apply_deletion(&deletion_event).await;
 
         // Info should be gone
         assert!(!has_info(&mut engine, "alice").await);
@@ -330,7 +330,7 @@ fn test_kind_5_deletion_unauthorized() {
             content: String::new(),
             sig: "sig1".into(),
         };
-        engine.process_info_event(info_event.clone()).await;
+        engine.registry.info.cache(info_event.clone()).await;
         assert!(has_info(&mut engine, "alice").await);
 
         // Try to delete with wrong pubkey (bob)
@@ -343,7 +343,7 @@ fn test_kind_5_deletion_unauthorized() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.process_deletion_event(&deletion_event).await;
+        engine.registry.info.apply_deletion(&deletion_event).await;
 
         // Info should still be there (bob can't delete alice's info)
         assert!(has_info(&mut engine, "alice").await);
@@ -359,14 +359,14 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
         let data = Arc::new(Mutex::new(HashMap::new()));
         let storage = MockStorage {
             data: data.clone(),
-            fail_put_batch: false,
+            fail_put_batch: false.into(),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let info = signed_event(&sk, 13194, vec![Tag::P(String::from("app"), vec![])], "{}");
-        engine.process_info_event(info.clone()).await;
+        engine.registry.info.cache(info.clone()).await;
         assert!(has_info(&mut engine, pk).await);
         assert!(
             !data.lock().unwrap().contains_key("info-p:app"),
@@ -381,7 +381,7 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
             NostrEngine::new_with_storage(restarted_storage, test_limits(), test_now);
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id.clone(), vec![])], "");
-        restarted.process_deletion_event(&deletion).await;
+        restarted.registry.info.apply_deletion(&deletion).await;
 
         assert!(!has_info(&mut restarted, pk).await);
     });
@@ -396,14 +396,14 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
         let data = Arc::new(Mutex::new(HashMap::new()));
         let storage = MockStorage {
             data: data.clone(),
-            fail_put_batch: false,
+            fail_put_batch: false.into(),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let info = signed_event(&sk, 13194, vec![], "{}");
-        engine.process_info_event(info.clone()).await;
+        engine.registry.info.cache(info.clone()).await;
 
         let snapshot = data.lock().unwrap().clone();
         let restarted_storage = MockStorage::new();
@@ -421,7 +421,7 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
             content: String::new(),
             sig: "sig".into(),
         };
-        restarted.process_deletion_event(&attacker).await;
+        restarted.registry.info.apply_deletion(&attacker).await;
 
         assert!(has_info(&mut restarted, pk).await);
     });
@@ -436,14 +436,14 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
         let data = Arc::new(Mutex::new(HashMap::new()));
         let storage = MockStorage {
             data: data.clone(),
-            fail_put_batch: false,
+            fail_put_batch: false.into(),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
         let sk = wallet_sk();
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
         let old = signed_event(&sk, 13194, vec![], "{}");
-        engine.process_info_event(old.clone()).await;
+        engine.registry.info.cache(old.clone()).await;
 
         let snapshot = data.lock().unwrap().clone();
         let restarted_storage = MockStorage::new();
@@ -454,10 +454,10 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
         // Republish, then delete using the superseded event id.
         set_test_time(test_now() + 1);
         let new = signed_event(&sk, 13194, vec![], "{}");
-        restarted.process_info_event(new).await;
+        restarted.registry.info.cache(new).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(old.id, vec![])], "");
-        restarted.process_deletion_event(&deletion).await;
+        restarted.registry.info.apply_deletion(&deletion).await;
 
         assert!(
             has_info(&mut restarted, pk).await,
@@ -480,7 +480,7 @@ fn test_kind_5_deletion_with_k_tag() {
             content: String::new(),
             sig: "sig1".into(),
         };
-        engine.process_info_event(info_event.clone()).await;
+        engine.registry.info.cache(info_event.clone()).await;
         assert!(has_info(&mut engine, "alice").await);
 
         // Delete via k=13194 tag without e-tag
@@ -493,7 +493,7 @@ fn test_kind_5_deletion_with_k_tag() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.process_deletion_event(&deletion_event).await;
+        engine.registry.info.apply_deletion(&deletion_event).await;
 
         assert!(!has_info(&mut engine, "alice").await);
     });
@@ -516,7 +516,7 @@ fn test_kind_5_deletion_older_than_the_info_keeps_it() {
                 content: String::new(),
                 sig: "sig1".into(),
             };
-            engine.process_info_event(info_event).await;
+            engine.registry.info.cache(info_event).await;
 
             let deletion_event = Event {
                 id: "del1".into(),
@@ -527,7 +527,7 @@ fn test_kind_5_deletion_older_than_the_info_keeps_it() {
                 content: String::new(),
                 sig: "sig2".into(),
             };
-            engine.process_deletion_event(&deletion_event).await;
+            engine.registry.info.apply_deletion(&deletion_event).await;
 
             assert!(has_info(&mut engine, "alice").await);
         }
@@ -729,7 +729,7 @@ fn test_handle_req_returns_closed_on_storage_failure() {
         use std::sync::{Arc, Mutex};
         let storage = crate::common::test_helpers::MockStorage {
             data: Arc::new(Mutex::new(HashMap::new())),
-            fail_put_batch: true,
+            fail_put_batch: true.into(),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -768,7 +768,7 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
         use std::sync::{Arc, Mutex};
         let storage = crate::common::test_helpers::MockStorage {
             data: Arc::new(Mutex::new(HashMap::new())),
-            fail_put_batch: true,
+            fail_put_batch: true.into(),
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -814,7 +814,7 @@ fn test_kind_5_deletion_no_tags() {
             content: String::new(),
             sig: "sig1".into(),
         };
-        engine.process_info_event(info_event.clone()).await;
+        engine.registry.info.cache(info_event.clone()).await;
         assert!(has_info(&mut engine, "alice").await);
 
         // Delete with no e/k tags (delete all events by this author)
@@ -827,7 +827,7 @@ fn test_kind_5_deletion_no_tags() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.process_deletion_event(&deletion_event).await;
+        engine.registry.info.apply_deletion(&deletion_event).await;
 
         assert!(!has_info(&mut engine, "alice").await);
     });
@@ -884,7 +884,7 @@ fn test_handle_typed_deletion_removes_cached_info() {
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
         let info = signed_event(&sk, 13194, vec![], "{}");
-        engine.process_info_event(info.clone()).await;
+        engine.registry.info.cache(info.clone()).await;
         assert!(has_info(&mut engine, pk).await);
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id, vec![])], "");
@@ -928,7 +928,7 @@ fn test_route_verified_event_deletion_removes_cached_info() {
         let pk = crate::common::test_helpers::TEST_WALLET_PK;
 
         let info = signed_event(&sk, 13194, vec![], "{}");
-        engine.process_info_event(info.clone()).await;
+        engine.registry.info.cache(info.clone()).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id, vec![])], "");
         let responses = engine.route_verified_event(deletion).await;
@@ -1058,7 +1058,7 @@ fn test_process_req_replays_cached_info() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.process_info_event(info.clone()).await;
+        engine.registry.info.cache(info.clone()).await;
 
         let responses = engine
             .process_req(
@@ -1109,7 +1109,7 @@ fn test_process_req_limit_stops_after_cached_info() {
                 content: String::new(),
                 sig: "sig".into(),
             };
-            engine.process_info_event(info).await;
+            engine.registry.info.cache(info).await;
         }
 
         let responses = engine
@@ -1200,7 +1200,7 @@ fn test_kind_5_deletion_with_unknown_e_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.process_info_event(info).await;
+        engine.registry.info.cache(info).await;
 
         let deletion = Event {
             id: "del1".into(),
@@ -1211,7 +1211,7 @@ fn test_kind_5_deletion_with_unknown_e_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.process_deletion_event(&deletion).await;
+        engine.registry.info.apply_deletion(&deletion).await;
 
         assert!(has_info(&mut engine, "alice").await);
     });
@@ -1230,7 +1230,7 @@ fn test_kind_5_deletion_with_unrelated_k_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.process_info_event(info).await;
+        engine.registry.info.cache(info).await;
 
         let deletion = Event {
             id: "del1".into(),
@@ -1241,7 +1241,7 @@ fn test_kind_5_deletion_with_unrelated_k_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.process_deletion_event(&deletion).await;
+        engine.registry.info.apply_deletion(&deletion).await;
 
         assert!(has_info(&mut engine, "alice").await);
     });
@@ -1290,7 +1290,9 @@ fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
     futures::executor::block_on(async {
         let mut engine = new_test_engine();
         engine
-            .process_info_event(info_event_for(
+            .registry
+            .info
+            .cache(info_event_for(
                 "info1",
                 vec![Tag::P(hex_key("app"), vec![])],
             ))
@@ -1336,7 +1338,9 @@ fn test_req_replays_info_once_when_author_and_p_tag_match() {
         // Both filter values resolve to the same cached event, so the replay
         // must deduplicate them.
         engine
-            .process_info_event(info_event_for(
+            .registry
+            .info
+            .cache(info_event_for(
                 "info1",
                 vec![Tag::P(hex_key("wallet"), vec![])],
             ))
@@ -1677,10 +1681,10 @@ async fn cache_expired_info(engine: &mut NostrEngine<MockStorage>, wallet: &str)
         content: String::new(),
         sig: "sig".into(),
     };
-    engine.process_info_event(event).await;
+    engine.registry.info.cache(event).await;
 }
 
-/// Read from storage: `get_info` would itself drop an expired event.
+/// Read from storage: `info.get` would itself drop an expired event.
 fn stores(data: &StoredData, key: &str) -> bool {
     data.lock().unwrap().contains_key(key)
 }
@@ -1917,7 +1921,7 @@ fn test_info_events_reach_live_subscribers_even_when_not_cached() {
             vec![("info".to_string(), older.id)]
         );
 
-        let cached = engine.registry.get_info(pk).await.unwrap();
+        let cached = engine.registry.info.get(pk).await.unwrap();
         assert_eq!(cached.id, newer.id);
     });
 }

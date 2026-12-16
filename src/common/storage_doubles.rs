@@ -1,9 +1,9 @@
 //! Storage doubles for tests that need more than `MockStorage`: counting the
 //! calls, recording reads, or failing part of a save or a listing.
 
-use super::test_helpers::MockStorage;
-use crate::nostr::wallet_registry::Storage;
-use crate::nostr::StorageError;
+use super::test_helpers::{test_now, MockStorage};
+use crate::nostr::wallet_registry::{Storage, WalletRegistry};
+use crate::nostr::{Limits, StorageError};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -258,4 +258,25 @@ impl Storage for ReadFailure {
     ) -> Result<Vec<(String, Value)>, StorageError> {
         self.inner.list_page(prefix, start_after, limit).await
     }
+}
+
+/// A registry woken over `from`'s data whose reads of `prefix` keys fail
+/// until the returned switch is turned off.
+pub fn woken_with_failing_reads(
+    from: &MockStorage,
+    prefix: &'static str,
+    limits: Limits,
+) -> (
+    WalletRegistry<ReadFailure>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+) {
+    let fail_reads = std::rc::Rc::new(std::cell::Cell::new(true));
+    let storage = ReadFailure {
+        inner: MockStorage::new(),
+        fail_reads: std::rc::Rc::clone(&fail_reads),
+        prefix,
+    };
+    let data = from.data.lock().unwrap().clone();
+    storage.inner.data.lock().unwrap().extend(data);
+    (WalletRegistry::new(storage, limits, test_now), fail_reads)
 }
