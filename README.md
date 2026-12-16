@@ -48,7 +48,7 @@ Configurable via `wrangler.toml` or environment variables:
 | `AUTH_RELAY_SECRET` | *None* | Secret path segment clients must use (`wss://host/<secret>`). Without it (or empty) the relay is public at `wss://host/`, and the Worker logs a warning. |
 | `DO_REGION` | `apac` | Location hint for the Durable Object (`apac`, `weur`, `wnam`, ...). Used only when the object is first created; changing it later does not move it. |
 | `CONN_MAX_TOTAL` | `100` | Max concurrent WebSocket connections per DO. When full, the longest-idle connection holding no subscription is closed to free a slot. |
-| `CONN_MAX_PER_IP` | `5` | Max concurrent connections from one client address; `0` disables. |
+| `CONN_MAX_PER_IP` | `5` | Max concurrent connections from one client address (an IPv6 /64 counts as one); `0` disables. |
 | `CONN_MAX_PER_ASN` | `20` | Max concurrent connections from one autonomous system; `0` disables. |
 | `CONN_MAX_MESSAGES_PER_MINUTE` | `120` | Frames a connection may send per minute before it is closed with a `NOTICE`; `0` disables. |
 | `CONN_IDLE_TIMEOUT_SECONDS` | `120` | Close connections idle longer than this that hold no subscription; `0` disables this sweep only. |

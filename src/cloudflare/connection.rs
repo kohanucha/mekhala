@@ -24,6 +24,17 @@ pub struct Attachment {
     pub last_seen: u64,
 }
 
+impl Attachment {
+    /// This attachment marked active at `now`, or `None` while the stored one
+    /// is less than `interval` seconds old and need not be written again.
+    fn refreshed(&self, now: u64, interval: u64) -> Option<Self> {
+        (now.saturating_sub(self.last_seen) >= interval).then(|| Self {
+            last_seen: now,
+            ..self.clone()
+        })
+    }
+}
+
 /// Reads a socket's attachment.
 pub fn attachment_of(ws: &WebSocket) -> Option<Attachment> {
     ws.deserialize_attachment::<Attachment>().ok().flatten()
@@ -141,15 +152,13 @@ impl ConnectionRegistry {
     /// attachment is refreshed at most once per `refresh` seconds, which is
     /// what a hibernated socket has left to report how long it has been idle.
     pub fn touch(&mut self, ws: &WebSocket, id: u32, now: u64, refresh: u64) {
-        let previous = self.last_seen.insert(id, now);
-        if previous.is_some_and(|previous| now.saturating_sub(previous) < refresh) {
-            return;
-        }
-
-        let Some(mut attachment) = attachment_of(ws) else {
+        self.last_seen.insert(id, now);
+        // Compared with the stored time, not the previous activity: a client
+        // that is never quiet for `refresh` seconds has to be written too.
+        let Some(attachment) = attachment_of(ws).and_then(|stored| stored.refreshed(now, refresh))
+        else {
             return;
         };
-        attachment.last_seen = now;
         if let Err(e) = ws.serialize_attachment(&attachment) {
             crate::log_warn!("serialize_attachment failed for conn={}: {}", id, e);
         }
@@ -214,8 +223,10 @@ impl ConnectionRegistry {
     }
 }
 
-/// How many connection ids one storage write reserves.
-pub const ID_BLOCK_SIZE: u32 = 1000;
+/// How many connection ids one storage write reserves. Hibernation, after
+/// about 10 s of silence, drops the rest of a block; a larger one would let
+/// ids outrun the clock and in time run out of `u32`.
+pub const ID_BLOCK_SIZE: u32 = 10;
 
 /// Connection ids `first..=limit`, saved as `limit` before any is handed out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -25,8 +25,8 @@ use worker::{
 };
 
 /// How often a socket's attachment is refreshed with its last-seen time.
-/// The attachment is the only record a hibernated socket leaves behind, so
-/// the idle sweep can underestimate a connection's real age by at most this.
+/// The attachment is the only record a hibernated socket leaves behind, so a
+/// connection may be closed as idle up to this much early.
 const ATTACHMENT_REFRESH_SECONDS: u64 = 30;
 
 /// Largest text frame the relay reads; a larger one gets a `NOTICE`.
@@ -234,6 +234,10 @@ impl DurableObject for CloudflareTransport {
         message: WebSocketIncomingMessage,
     ) -> Result<()> {
         log_debug!("→ websocket_message handler invoked");
+        // A client may ignore the relay's close and keep sending.
+        if !is_open(&websocket) {
+            return Ok(());
+        }
         if !self.admit_incoming_frame(&websocket) {
             return Ok(());
         }

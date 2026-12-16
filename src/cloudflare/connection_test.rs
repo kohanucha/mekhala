@@ -209,7 +209,7 @@ fn test_first_id_block_starts_after_now() {
         reserve_id_block(None, 5_000),
         Some(IdBlock {
             first: 5_001,
-            limit: 6_000
+            limit: 5_010
         })
     );
 }
@@ -221,7 +221,7 @@ fn test_id_block_continues_after_a_stored_limit_ahead_of_now() {
         reserve_id_block(Some(6_000), 5_500),
         Some(IdBlock {
             first: 6_001,
-            limit: 7_000
+            limit: 6_010
         })
     );
 }
@@ -232,7 +232,7 @@ fn test_id_block_starts_at_now_when_the_stored_limit_is_older() {
         reserve_id_block(Some(6_000), 9_000),
         Some(IdBlock {
             first: 9_001,
-            limit: 10_000
+            limit: 9_010
         })
     );
 }
@@ -249,6 +249,46 @@ fn test_id_block_refuses_to_wrap() {
         Some(IdBlock {
             first: u32::MAX - ID_BLOCK_SIZE + 1,
             limit: u32::MAX
+        })
+    );
+}
+
+#[test]
+fn test_id_blocks_do_not_outrun_the_clock() {
+    // The object hibernates after about 10 s of silence and drops the rest of
+    // its block; blocks taken that often must not use ids up faster than time.
+    let mut now = 1_000;
+    let mut stored = None;
+    for _ in 0..1_000 {
+        stored = reserve_id_block(stored, now).map(|block| block.limit);
+        now += 10;
+    }
+    assert!(stored.is_some_and(|limit| u64::from(limit) <= now));
+}
+
+#[test]
+fn test_steady_activity_still_refreshes_the_attachment() {
+    let mut stored = attachment(7, None, None);
+    stored.last_seen = 1_000;
+    for now in (1_010..=1_300).step_by(10) {
+        if let Some(refreshed) = stored.refreshed(now, 30) {
+            stored = refreshed;
+        }
+        assert!(now - stored.last_seen < 30, "stale at {now}");
+    }
+}
+
+#[test]
+fn test_attachment_is_refreshed_once_per_interval() {
+    let mut stored = attachment(7, Some("tag"), Some(64_500));
+    stored.last_seen = 1_000;
+    assert_eq!(stored.refreshed(1_029, 30), None);
+    let refreshed = stored.refreshed(1_030, 30);
+    assert_eq!(
+        refreshed,
+        Some(Attachment {
+            last_seen: 1_030,
+            ..stored
         })
     );
 }

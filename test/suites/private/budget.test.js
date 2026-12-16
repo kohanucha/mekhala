@@ -65,5 +65,23 @@ export async function testMessageBudget() {
     );
     fresh.close();
     console.log("✅ A new connection starts with a fresh budget.");
+
+    // A client may ignore the close and keep sending. Each frame used to add
+    // a warning to the log, whose daily quota is shared by the whole relay.
+    const warnings = () => log().split("exceeded 6 messages").length - 1;
+    const before = warnings();
+    const stubborn = await connect(wsURL);
+    stubborn.pause();
+    for (let i = 0; i < 30; i += 1) {
+      stubborn.send(JSON.stringify(["CLOSE", `stubborn-${i}`]));
+    }
+    const warned = Date.now() + 10_000;
+    while (warnings() === before && Date.now() < warned) {
+      await wait(250);
+    }
+    await wait(1500);
+    check(warnings() === before + 1, `expected one warning, saw ${warnings() - before}`);
+    stubborn.terminate();
+    console.log("✅ Frames sent after the close are dropped without a log line.");
   });
 }

@@ -5,7 +5,8 @@ How the relay decides which WebSocket upgrades it accepts, and how it removes co
 Every WebSocket upgrade passes three gates in
 `CloudflareTransport::accept_new_connection`, in this order:
 
-1. `CONN_MAX_PER_IP` — connections sharing one address tag.
+1. `CONN_MAX_PER_IP` — connections sharing one address tag. An IPv6 tag covers
+   the /64, since one client can use every address in it.
 2. `CONN_MAX_PER_ASN` — connections sharing one autonomous system.
 3. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
    connection **that holds no subscription** is closed to free a slot (only
@@ -20,6 +21,8 @@ Every WebSocket upgrade passes three gates in
    that lost its network never does: counting it would keep its slot, and
    eviction would pick it again instead of a client that can be closed. The
    first two caps do count closing sockets, so one client cannot pile them up.
+   Frames from a closing socket are dropped, so it cannot use the relay above
+   the cap.
 
 The identity is decided in the Worker, not in the Durable Object: `connect()`
 reads `cf.asn()` and `CF-Connecting-IP`, hashes the address into a fixed-length
