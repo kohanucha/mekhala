@@ -43,7 +43,7 @@ connects to the relay as an ordinary NWC client.
   replays nothing. The wallet-auth / one-click discovery flow is out of scope.
 - **Pinned info event**: a cached `13194` event whose author a stored
   subscription waits on (`conn:`), one author per subscription, `#p` before
-  `authors`. Exempt from `INFO_CACHE_MAX_UNPINNED` and from expiry; a kind `5`
+  `authors`. Exempt from `WALLET_INFO_CACHE_MAX_UNPINNED` and from expiry; a kind `5`
   deletion still removes it (ADR 0003).
 - **Orphaned connection**: stored state (`conn:` and routing memberships) whose
   socket was dropped without a close event, by a deploy, an eviction or a

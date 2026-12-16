@@ -124,9 +124,9 @@ export async function testAlarmRunsWithoutIdleSweep() {
   const vars = {
     CONN_IDLE_TIMEOUT_SECONDS: 0,
     CONN_SWEEP_SECONDS: 1,
-    INFO_CACHE_MAX_UNPINNED: 0,
-    INFO_CACHE_TTL_SECONDS: 1,
-    INFO_CACHE_SWEEP_SECONDS: 0,
+    WALLET_INFO_CACHE_MAX_UNPINNED: 0,
+    WALLET_INFO_CACHE_TTL_SECONDS: 1,
+    WALLET_INFO_CACHE_SWEEP_SECONDS: 0,
   };
 
   await withRelay({ port: PORTS.alarmWithoutIdleSweep, vars }, async ({ wsURL, log }) => {

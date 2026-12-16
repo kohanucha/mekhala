@@ -45,7 +45,7 @@ removes one, since that is the author's own request.
 
 ### Bounds on unpinned events
 
-- `INFO_CACHE_MAX_UNPINNED` caps how many unpinned events are kept. Enforced
+- `WALLET_INFO_CACHE_MAX_UNPINNED` caps how many unpinned events are kept. Enforced
   on publish (`cache_info`) because the publisher decides how many keys exist;
   one publish over the cap trims the unpinned events back to 90% of it, so a
   burst pays for one enumeration rather than one per publish. Eviction drops
@@ -59,9 +59,9 @@ removes one, since that is the author's own request.
   every enumeration and moved by every write and delete. A hint that drifts
   high only forces a redundant listing; one that drifts low would weaken the
   cap, which is why the alarm reseeds it instead of trusting it forever.
-- `INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
+- `WALLET_INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
   own `created_at`. Enforced on the Durable Object alarm, at most once per
-  `INFO_CACHE_SWEEP_SECONDS` (default: an hour, since each run lists every
+  `WALLET_INFO_CACHE_SWEEP_SECONDS` (default: an hour, since each run lists every
   `info:` and `conn:` key), so a cache nobody reads still shrinks, and on read: `get_info` deletes an expired event whose
   author was not pinned at the last enumeration. After a wake, and after a
   `REQ` that names a pubkey (it may pin one the last trim did not see), the
@@ -108,7 +108,7 @@ not stored; sending the cached event again costs no write.
 
 Known limitation: a deletion (kind `5`) leaves nothing behind, so the deleted
 info event can be cached again by sending it once more. It then stays until it
-expires by `INFO_CACHE_TTL_SECONDS`, and never expires while a subscription
+expires by `WALLET_INFO_CACHE_TTL_SECONDS`, and never expires while a subscription
 pins its author. A tombstone in `info:<author>` would close that, at the cost of a second value shape in every reader of the family and a rule to
 expire tombstones when both bounds are `0`; it was left out on purpose. A
 wallet's own new info event is unaffected, since it is signed with a later
@@ -122,7 +122,7 @@ neither disappears after 30 days and its `REQ` simply returns nothing, which
 is the same answer the relay gave before the event was ever published.
 
 Trade-off: eviction drops the oldest `created_at`, and anyone may publish.
-Fresh keys can publish `INFO_CACHE_MAX_UNPINNED` info events dated up to 15
+Fresh keys can publish `WALLET_INFO_CACHE_MAX_UNPINNED` info events dated up to 15
 minutes ahead and push every unpinned wallet out of the cache. A wallet with a
 live subscription is pinned and keeps its event; one that is offline loses it
 and is found again when it next publishes, which Alby Hub does at startup.

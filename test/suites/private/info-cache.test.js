@@ -37,7 +37,7 @@ export async function testInfoCacheCap() {
   console.log("\n--- Testing the info-cache size cap ---");
 
   await withStateDir("info-cap", async (persistTo) => {
-    const vars = { INFO_CACHE_MAX_UNPINNED: 2, INFO_CACHE_TTL_SECONDS: 0 };
+    const vars = { WALLET_INFO_CACHE_MAX_UNPINNED: 2, WALLET_INFO_CACHE_TTL_SECONDS: 0 };
 
     await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
@@ -88,7 +88,7 @@ export async function testInfoCacheCapAcrossPages() {
   console.log("\n--- Testing the info-cache cap across storage pages ---");
 
   await withStateDir("info-pages", async (persistTo) => {
-    const vars = { INFO_CACHE_MAX_UNPINNED: 200, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
+    const vars = { WALLET_INFO_CACHE_MAX_UNPINNED: 200, WALLET_INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
 
     await withRelay({ port: PORTS.infoCacheCap, vars, persistTo }, async ({ wsURL }) => {
       const publisher = await connect(wsURL);
@@ -125,9 +125,9 @@ export async function testInfoCacheExpiry() {
     // sweep is enabled; the idle timeout stays generous so the sockets this
     // test holds open are not closed mid-check.
     const vars = {
-      INFO_CACHE_MAX_UNPINNED: 0,
-      INFO_CACHE_TTL_SECONDS: 2,
-      INFO_CACHE_SWEEP_SECONDS: 0,
+      WALLET_INFO_CACHE_MAX_UNPINNED: 0,
+      WALLET_INFO_CACHE_TTL_SECONDS: 2,
+      WALLET_INFO_CACHE_SWEEP_SECONDS: 0,
       CONN_IDLE_TIMEOUT_SECONDS: 120,
       CONN_SWEEP_SECONDS: 1,
     };
@@ -171,15 +171,15 @@ export async function testInfoCacheExpiry() {
 
 /**
  * The alarm runs every second here, but the trim lists every `info:` and
- * `conn:` key, so it runs at most once per `INFO_CACHE_SWEEP_SECONDS`: the
+ * `conn:` key, so it runs at most once per `WALLET_INFO_CACHE_SWEEP_SECONDS`: the
  * first alarm trims, the next ones leave a second expired event alone.
  */
 export async function testInfoSweepWaitsForItsInterval() {
   console.log("\n--- Testing that the info trim waits for its interval ---");
   const vars = {
-    INFO_CACHE_MAX_UNPINNED: 0,
-    INFO_CACHE_TTL_SECONDS: 1,
-    INFO_CACHE_SWEEP_SECONDS: 3600,
+    WALLET_INFO_CACHE_MAX_UNPINNED: 0,
+    WALLET_INFO_CACHE_TTL_SECONDS: 1,
+    WALLET_INFO_CACHE_SWEEP_SECONDS: 3600,
     CONN_IDLE_TIMEOUT_SECONDS: 120,
     CONN_SWEEP_SECONDS: 1,
   };
@@ -207,7 +207,7 @@ export async function testInfoCachePinsLiveWallet() {
   console.log("\n--- Testing that a live wallet keeps its info through a flood ---");
 
   await withStateDir("info-pin", async (persistTo) => {
-    const vars = { INFO_CACHE_MAX_UNPINNED: 10, INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
+    const vars = { WALLET_INFO_CACHE_MAX_UNPINNED: 10, WALLET_INFO_CACHE_TTL_SECONDS: 0, CONN_MAX_MESSAGES_PER_MINUTE: 0 };
 
     await withRelay({ port: PORTS.infoCachePin, vars, persistTo }, async ({ wsURL }) => {
       const liveSk = generateSecretKey();
