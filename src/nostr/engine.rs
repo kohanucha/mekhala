@@ -6,6 +6,7 @@ use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info, log_warn};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// A message the transport must deliver after the engine handles a frame. The
 /// recipient's socket may be hibernating or gone; finding that out is the
@@ -207,10 +208,11 @@ impl<S: Storage> NostrEngine<S> {
             short(&event.pubkey, 8),
             matches.len()
         );
+        let event = Rc::new(event);
         matches
             .into_iter()
             .map(|(id, sub_id)| {
-                EngineResponse::send(id, RelayMessage::Event(sub_id, event.clone()))
+                EngineResponse::send(id, RelayMessage::Event(sub_id, Rc::clone(&event)))
             })
             .collect()
     }
@@ -269,11 +271,9 @@ impl<S: Storage> NostrEngine<S> {
             picked.extend(matching.take(limit).map(|event| event.id.clone()));
         }
         cached.retain(|event| picked.contains(&event.id));
-        responses.extend(
-            cached
-                .into_iter()
-                .map(|event| EngineResponse::send(id, RelayMessage::Event(sub_id.clone(), event))),
-        );
+        responses.extend(cached.into_iter().map(|event| {
+            EngineResponse::send(id, RelayMessage::Event(sub_id.clone(), Rc::new(event)))
+        }));
 
         responses.push(EngineResponse::send(id, RelayMessage::Eose(sub_id)));
         responses

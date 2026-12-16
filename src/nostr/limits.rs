@@ -13,6 +13,11 @@ pub const MAX_CONN_STATE_BYTES: usize = 65_536;
 /// one, so this keeps the whole cache small: 1,000 events stay under 4 MiB.
 pub const MAX_INFO_EVENT_BYTES: usize = 4_096;
 
+/// Most subscriptions of one connection that receive the same event. Each
+/// delivery is a full copy on the wire, so one 96 KiB event matching every
+/// allowed subscription would pass the Durable Object's 128 MB of memory.
+pub const MAX_DELIVERIES_PER_CONNECTION: usize = 10;
+
 /// Relay-enforced ceilings, parsed from environment configuration (see
 /// `CloudflareConfig`).
 #[derive(Debug, Clone, Copy)]

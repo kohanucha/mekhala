@@ -2285,3 +2285,33 @@ fn test_info_event_is_refused_while_the_cached_one_cannot_be_read() {
         assert_eq!(ok_response(&responses), (true, String::new()));
     });
 }
+
+/// Every delivery of an event shares one copy of it: a copy per subscription
+/// let one large event exhaust the Durable Object's memory.
+#[test]
+fn test_deliveries_share_one_event() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        for conn in [1, 2] {
+            let filter = crate::common::test_helpers::authors_filter("wallet");
+            engine
+                .registry
+                .subscribe(conn, "s".into(), vec![filter])
+                .await
+                .unwrap();
+        }
+        let event = crate::common::test_helpers::test_event("e", "wallet", 23194, vec![], 1000);
+
+        let responses = engine.route_verified_event(event).await.unwrap();
+
+        let events: Vec<&Rc<Event>> = responses
+            .iter()
+            .filter_map(|r| match &r.message {
+                RelayMessage::Event(_, event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert!(Rc::ptr_eq(events[0], events[1]));
+    });
+}

@@ -2420,3 +2420,34 @@ fn test_repeated_req_restores_a_lost_membership() {
         assert_eq!(data.get(&key), Some(&serde_json::json!([1])));
     });
 }
+
+/// A connection receives one event for at most 10 of its subscriptions, and
+/// its excess takes nothing from other connections.
+#[test]
+fn test_one_event_reaches_at_most_ten_subscriptions_per_connection() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
+        for (conn, subs) in [(1, 11), (2, 10), (3, 1)] {
+            for sub in 0..subs {
+                registry
+                    .subscribe(conn, format!("s{sub:02}"), vec![authors_filter("wallet")])
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let event = crate::common::test_helpers::test_event("e", "wallet", 23194, vec![], 1000);
+        let deliveries = registry.match_event(&event).await;
+
+        let subs_of = |conn: u32| -> Vec<&str> {
+            let of_conn = deliveries.iter().filter(|(id, _)| *id == conn);
+            of_conn.map(|(_, sub)| sub.as_str()).collect()
+        };
+        let first_ten = [
+            "s00", "s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09",
+        ];
+        assert_eq!(subs_of(1), first_ten);
+        assert_eq!(subs_of(2), first_ten);
+        assert_eq!(subs_of(3), ["s00"]);
+    });
+}

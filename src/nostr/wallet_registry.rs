@@ -1,7 +1,7 @@
 use crate::log_debug;
 use crate::log_error;
 use crate::log_info;
-use crate::nostr::limits::MAX_CONN_STATE_BYTES;
+use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_DELIVERIES_PER_CONNECTION};
 use crate::nostr::wallet_info_cache::WalletInfoCache;
 use crate::nostr::{Event, Filter, Limits, StorageError};
 use crate::util::short;
@@ -512,8 +512,9 @@ impl<S: Storage> WalletRegistry<S> {
 
     /// Matches an event against every live subscription plus the persisted
     /// routing indexes (pubkey, event ID, `#e`), returning the connection and
-    /// subscription id of each delivery. Loading connections from storage may
-    /// also prune stale index entries.
+    /// subscription id of each delivery, at most
+    /// [`MAX_DELIVERIES_PER_CONNECTION`] per connection. Loading connections
+    /// from storage may also prune stale index entries.
     pub async fn match_event(&mut self, event: &Event) -> Vec<(u32, String)> {
         let mut keys: Vec<String> = event
             .target_pubkeys()
@@ -529,10 +530,27 @@ impl<S: Storage> WalletRegistry<S> {
         keys.dedup();
         self.load_indexed(&keys).await;
 
-        self.index
+        let mut deliveries: Vec<(u32, String)> = self
+            .index
             .match_event(event)
             .flat_map(|(sub_id, conns)| conns.into_iter().map(move |id| (id, sub_id.clone())))
-            .collect()
+            .collect();
+        // Sorted, so the same subscriptions are served every time.
+        deliveries.sort_unstable();
+        let matched = deliveries.len();
+        let mut per_conn: HashMap<u32, usize> = HashMap::new();
+        deliveries.retain(|(id, _)| {
+            let count = per_conn.entry(*id).or_default();
+            *count += 1;
+            *count <= MAX_DELIVERIES_PER_CONNECTION
+        });
+        log_debug!(
+            "event id={}: {} of {} matching subscriptions served",
+            short(&event.id, 8),
+            deliveries.len(),
+            matched
+        );
+        deliveries
     }
 
     /// Restores the connection's subscriptions from storage into the live
