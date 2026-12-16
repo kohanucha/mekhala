@@ -14,6 +14,7 @@
 //! comfort measure; per-network limits are the backstop.
 
 use sha2::{Digest, Sha256};
+use std::net::{IpAddr, Ipv6Addr};
 use worker::{Request, Result};
 
 /// Internal header carrying the opaque tag of the client's address.
@@ -84,11 +85,18 @@ pub fn stamp(req: &mut Request) -> Result<()> {
     Ok(())
 }
 
-/// Fixed-length tag for an address. Admission limits only compare tags for
-/// equality, so a truncated digest is enough and keeps raw addresses out of
-/// socket attachments and logs.
+/// Fixed-length tag for an address. An IPv6 client holds at least a /64, so
+/// the tag covers that network rather than one of its addresses. Admission
+/// limits only compare tags for equality, so a truncated digest is enough and
+/// keeps raw addresses out of socket attachments and logs.
 fn tag(address: &str) -> String {
-    let digest = Sha256::digest(address.trim().as_bytes());
+    let address = address.trim();
+    let client = match address.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V6(ip)) => Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64)).to_string(),
+        Ok(ip) => ip.to_string(),
+        Err(_) => address.to_string(),
+    };
+    let digest = Sha256::digest(client.as_bytes());
     hex::encode(&digest[..TAG_BYTES])
 }
 

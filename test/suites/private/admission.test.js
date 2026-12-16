@@ -126,7 +126,7 @@ export async function testSilentClientFreesItsSlot() {
 
   const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 3 };
 
-  await withRelay({ port: PORTS.evictionSilentClient, vars }, async ({ wsURL }) => {
+  await withRelay({ port: PORTS.evictionSilentClient, vars }, async ({ wsURL, log }) => {
     const silent = await connect(wsURL);
     silent.pause();
     await wait(1500);
@@ -143,6 +143,18 @@ export async function testSilentClientFreesItsSlot() {
     );
     check(first.readyState === WebSocket.OPEN, "a fresh connection must keep its slot");
     console.log("✅ A silent client gave up its slot and did not block the next newcomer.");
+
+    // It can still send. Serving it would let it use the relay above the cap.
+    silent.send(JSON.stringify(["REQ", "ghost", WALLET_FILTER]));
+    first.send(JSON.stringify(["REQ", "alive", WALLET_FILTER]));
+    const deadline = Date.now() + 10_000;
+    while (!log().includes("RECV REQ sub=alive") && Date.now() < deadline) {
+      await wait(250);
+    }
+    check(log().includes("RECV REQ sub=alive"), "the open client's REQ was not logged");
+    await wait(1500);
+    check(!log().includes("RECV REQ sub=ghost"), "an evicted client must not be served");
+    console.log("✅ An evicted client's frames are dropped.");
 
     silent.terminate();
     first.close();
