@@ -369,16 +369,6 @@ impl CloudflareTransport {
         Some(block.first)
     }
 
-    fn route_send(&self, id: u32, message: &crate::nostr::RelayMessage) -> bool {
-        log_info!("→ conn={} SEND {}", id, message.log_summary());
-        if self.connections.borrow().send(id, &message.to_json()) {
-            true
-        } else {
-            log_warn!("✗ send failed: conn={} not found", id);
-            false
-        }
-    }
-
     async fn wake_up_with_handler(
         &self,
         ws: &WebSocket,
@@ -687,34 +677,30 @@ impl CloudflareTransport {
         engine: &mut NostrEngine<CloudflareStorage>,
     ) -> Result<()> {
         let mut gone = HashSet::new();
-        for resp in responses {
-            match resp {
-                EngineResponse::Send {
-                    recipient_id,
-                    message,
-                } => {
-                    if !gone.contains(&recipient_id) {
-                        self.route_send(recipient_id, &message);
-                    }
-                }
-                EngineResponse::WakeUp { connection_id } => {
-                    let ws = self
-                        .connections
-                        .borrow()
-                        .find_ws_by_id(&self.state, connection_id);
-                    if let Some(ws) = ws {
-                        let _ = self.wake_up_with_handler(&ws, engine).await;
-                    } else {
-                        // Hibernated sockets are still listed, so a missing
-                        // one was dropped without a close event (a deploy or
-                        // an eviction). Nothing else would remove its state.
-                        log_info!("- conn={} has no socket: removing its state", connection_id);
-                        engine.on_terminate(connection_id).await;
-                        self.connections.borrow_mut().remove(connection_id);
-                        gone.insert(connection_id);
-                    }
-                }
+        for EngineResponse {
+            recipient_id: id,
+            message,
+        } in responses
+        {
+            if gone.contains(&id) {
+                continue;
             }
+            let ws = self.connections.borrow().find_ws_by_id(&self.state, id);
+            let Some(ws) = ws else {
+                // Hibernated sockets are still listed, so a missing one was
+                // dropped without a close event (a deploy or an eviction).
+                log_info!("- conn={} has no socket: removing its state", id);
+                engine.on_terminate(id).await;
+                self.connections.borrow_mut().remove(id);
+                gone.insert(id);
+                continue;
+            };
+
+            log_info!("→ conn={} SEND {}", id, message.log_summary());
+            let mut connections = self.connections.borrow_mut();
+            connections.touch(&ws, id, crate::util::now(), ATTACHMENT_REFRESH_SECONDS);
+            let _ = ws.send_with_str(message.to_json());
+            connections.insert_active(id, ws);
         }
         Ok(())
     }

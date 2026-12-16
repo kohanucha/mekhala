@@ -76,9 +76,9 @@ Owns the sockets, WebSocket Hibernation and the alarm. It provides
 - The alarm runs the idle sweep, then `NostrEngine::run_maintenance`: the
   orphan sweep and the info cache trim, in that order, since an orphan must
   stop pinning before the trim reads the pins.
-- Calls `NostrEngine` for every frame and carries out its responses: `Send` to
-  deliver, `WakeUp` to restore a hibernated subscriber (or remove it when its
-  socket is gone).
+- Calls `NostrEngine` for every frame and delivers its responses, finding a
+  hibernated recipient's socket itself and removing the state of a recipient
+  whose socket is gone.
 
 ### 3. Engine
 `NostrEngine` (`src/nostr/engine.rs`)
@@ -111,5 +111,5 @@ The deep module that owns relay state:
 4. An `EVENT` is validated and answered with `OK`; `WalletRegistry` then looks
    up its routing keys, restores any hibernated subscriber from storage, and
    returns the matching connections.
-5. The engine returns `EngineResponse::Send` and `WakeUp` commands, and the
-   transport delivers them through `ConnectionRegistry`.
+5. The engine returns one `EngineResponse` per message to send, and the
+   transport delivers each to the socket `ConnectionRegistry` finds.

@@ -470,18 +470,6 @@ pub struct WalletRegistry<S: Storage> {
     pinned_authors: Option<HashSet<String>>,
 }
 
-/// An action the transport must take after [`WalletRegistry::match_event`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum RegistryResponse {
-    /// Deliver the event on the given subscription of this live connection.
-    Send { recipient_id: u32, sub_id: String },
-    /// The event matches this connection via the persisted pubkey index,
-    /// but its live subscription state is not loaded (e.g. its WebSocket is
-    /// hibernating) — the transport must hydrate the connection (reload
-    /// state) before delivery.
-    WakeUp(u32),
-}
-
 impl<S: Storage> WalletRegistry<S> {
     /// Creates a registry over the given storage with relay limits applied
     /// (max subscriptions per connection). `clock` returns Unix time and is
@@ -625,13 +613,10 @@ impl<S: Storage> WalletRegistry<S> {
     }
 
     /// Matches an event against every live subscription plus the persisted
-    /// routing indexes (pubkey, event ID, `#e`), returning the delivery
-    /// actions for the transport (see [`RegistryResponse`]). Loading
-    /// connections from storage may also prune stale index entries.
-    pub async fn match_event(&mut self, event: &Event) -> Vec<RegistryResponse> {
-        let mut responses = Vec::new();
-        let mut woken = HashSet::new();
-
+    /// routing indexes (pubkey, event ID, `#e`), returning the connection and
+    /// subscription id of each delivery. Loading connections from storage may
+    /// also prune stale index entries.
+    pub async fn match_event(&mut self, event: &Event) -> Vec<(u32, String)> {
         let mut keys: Vec<String> = event
             .target_pubkeys()
             .into_iter()
@@ -644,21 +629,12 @@ impl<S: Storage> WalletRegistry<S> {
 
         keys.sort_unstable();
         keys.dedup();
-        for id in self.load_indexed(&keys).await {
-            if woken.insert(id) {
-                responses.push(RegistryResponse::WakeUp(id));
-            }
-        }
+        self.load_indexed(&keys).await;
 
-        for (sub_id, conns) in self.index.match_event(event) {
-            for id in conns {
-                responses.push(RegistryResponse::Send {
-                    recipient_id: id,
-                    sub_id: sub_id.clone(),
-                });
-            }
-        }
-        responses
+        self.index
+            .match_event(event)
+            .flat_map(|(sub_id, conns)| conns.into_iter().map(move |id| (id, sub_id.clone())))
+            .collect()
     }
 
     /// Restores the connection's subscriptions from storage into the live
@@ -704,13 +680,13 @@ impl<S: Storage> WalletRegistry<S> {
     }
 
     /// Loads every connection listed under the persisted routing keys
-    /// (`pk:`, `eid:`, `etag:`) and returns the ids now in memory. Reads the
-    /// keys in one batch and the connections not yet in memory in another.
+    /// (`pk:`, `eid:`, `etag:`) into the live index. Reads the keys in one
+    /// batch and the connections not yet in memory in another.
     ///
     /// An id whose `conn:` is confirmed missing is pruned from the keys. An id
     /// whose `conn:` could not be read is left alone: pruning it would cut a
     /// live connection off from every later event.
-    async fn load_indexed(&mut self, keys: &[String]) -> Vec<u32> {
+    async fn load_indexed(&mut self, keys: &[String]) {
         let lists: Vec<(String, Vec<u32>)> = match self.get_all(keys).await {
             Ok(stored) => stored
                 .into_iter()
@@ -718,7 +694,7 @@ impl<S: Storage> WalletRegistry<S> {
                 .collect(),
             Err(e) => {
                 log_error!("routing key read failed: {}", e);
-                return Vec::new();
+                return;
             }
         };
 
@@ -729,15 +705,14 @@ impl<S: Storage> WalletRegistry<S> {
             .collect();
         missing.sort_unstable();
         missing.dedup();
-        let (gone, unreadable) = match self.restore_conns(&missing).await {
-            Ok(gone) => (gone, HashSet::new()),
+        let gone = match self.restore_conns(&missing).await {
+            Ok(gone) => gone,
             Err(e) => {
                 log_error!("connection state read failed: {}", e);
-                (HashSet::new(), missing.into_iter().collect())
+                HashSet::new()
             }
         };
 
-        let mut loaded = Vec::new();
         let mut emptied = Vec::new();
         let mut pruned = HashMap::new();
         for (key, ids) in lists {
@@ -746,7 +721,6 @@ impl<S: Storage> WalletRegistry<S> {
                 .copied()
                 .filter(|id| !gone.contains(id))
                 .collect();
-            loaded.extend(kept.iter().filter(|id| !unreadable.contains(*id)));
             if kept.is_empty() {
                 log_debug!("stale index cleaned: key={}", short(&key, 24));
                 emptied.push(key);
@@ -758,7 +732,6 @@ impl<S: Storage> WalletRegistry<S> {
         if let Err(e) = self.put_all(pruned).await {
             log_error!("stale index prune failed: {}", e);
         }
-        loaded
     }
 
     /// Restores the given connections from storage in one batch; returns the

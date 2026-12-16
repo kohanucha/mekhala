@@ -5,20 +5,15 @@ use crate::common::test_helpers::{
 };
 use crate::nostr::Tag;
 
-/// Connections the persisted `pk:` index wakes for an event authored by
-/// `pubkey` — the storage half of `match_event`, which is how the relay finds
-/// hibernated subscribers.
+/// Connections listed under `pk:<pubkey>` whose subscriptions are live after
+/// an event for `pubkey`, which is how the relay finds hibernated subscribers.
 async fn woken_by(registry: &mut WalletRegistry<MockStorage>, pubkey: &str) -> Vec<u32> {
-    let event = crate::common::test_helpers::test_event("probe", pubkey, 23194, vec![], 1_000);
-    registry
-        .match_event(&event)
-        .await
-        .into_iter()
-        .filter_map(|response| match response {
-            RegistryResponse::WakeUp(id) => Some(id),
-            RegistryResponse::Send { .. } => None,
-        })
-        .collect()
+    let key = format!("pk:{pubkey}");
+    registry.load_indexed(std::slice::from_ref(&key)).await;
+    let listed = registry.storage.get(&key).await.unwrap();
+    let mut ids = listed.map_or(Vec::new(), |value| parse_conn_ids(&value));
+    ids.retain(|id| registry.index.sub_count(*id) > 0);
+    ids
 }
 
 fn has_subscription(registry: &WalletRegistry<MockStorage>, conn_id: u32, sub_id: &str) -> bool {
@@ -84,14 +79,7 @@ fn test_hibernation_contract() {
         };
         let responses = registry2.match_event(&event).await;
         assert!(
-            responses.contains(&RegistryResponse::WakeUp(1)),
-            "hibernated connection must produce WakeUp"
-        );
-        assert!(
-            responses.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "sub1".into()
-            }),
+            responses.contains(&(1, "sub1".into())),
             "hibernated connection must produce Send"
         );
     });
@@ -143,14 +131,7 @@ fn test_hibernation_info_survival() {
         };
         let responses = registry2.match_event(&event).await;
         assert!(
-            responses.contains(&RegistryResponse::WakeUp(1)),
-            "hibernated connection must still produce WakeUp with info"
-        );
-        assert!(
-            responses.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "sub1".into()
-            }),
+            responses.contains(&(1, "sub1".into())),
             "hibernated connection must still produce Send with info"
         );
     });
@@ -201,10 +182,7 @@ fn test_hibernation_subscribe_cycles() {
         };
         let responses = registry2.match_event(&alice_event).await;
         assert!(
-            !responses.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "sub1".into()
-            }),
+            !responses.contains(&(1, "sub1".into())),
             "alice event should NOT match after re-subscribe to bob"
         );
 
@@ -219,14 +197,7 @@ fn test_hibernation_subscribe_cycles() {
         };
         let responses2 = registry2.match_event(&bob_event).await;
         assert!(
-            responses2.contains(&RegistryResponse::WakeUp(1)),
-            "bob event must produce WakeUp after re-subscribe"
-        );
-        assert!(
-            responses2.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "sub1".into()
-            }),
+            responses2.contains(&(1, "sub1".into())),
             "bob event must produce Send after re-subscribe"
         );
     });
@@ -262,11 +233,7 @@ fn test_registry_match_routing() {
         };
 
         let matches = registry.match_event(&event).await;
-        assert!(matches.contains(&RegistryResponse::WakeUp(1)));
-        assert!(matches.contains(&RegistryResponse::Send {
-            recipient_id: 1,
-            sub_id: "sub1".into()
-        }));
+        assert!(matches.contains(&(1, "sub1".into())));
     });
 }
 
@@ -303,11 +270,7 @@ fn test_registry_lazy_load() {
 
         let responses = registry.match_event(&event).await;
 
-        assert!(responses.contains(&RegistryResponse::WakeUp(conn_id)));
-        assert!(responses.contains(&RegistryResponse::Send {
-            recipient_id: conn_id,
-            sub_id: "sub1".into()
-        }));
+        assert!(responses.contains(&(conn_id, "sub1".into())));
     });
 }
 
@@ -353,13 +316,8 @@ fn test_index_matching_grouped() {
 
         let mut grouped: Vec<_> = responses
             .iter()
-            .filter_map(|r| match r {
-                RegistryResponse::Send {
-                    recipient_id,
-                    sub_id,
-                } if sub_id == "sub1" => Some(*recipient_id),
-                _ => None,
-            })
+            .filter(|(_, sub_id)| sub_id == "sub1")
+            .map(|(id, _)| *id)
             .collect();
         grouped.sort_unstable();
         assert_eq!(
@@ -836,15 +794,8 @@ fn test_two_connections_same_pubkey_different_filters() {
                 sig: "sig".into(),
             };
             let responses = registry2.match_event(&req_event).await;
-            assert!(responses.contains(&RegistryResponse::WakeUp(1)));
-            assert!(responses.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "wallet_sub".into()
-            }));
-            assert!(!responses.contains(&RegistryResponse::Send {
-                recipient_id: 2,
-                sub_id: "app_sub".into()
-            }));
+            // The other connection shares the routing key, not the kind.
+            assert_eq!(responses, vec![(1, "wallet_sub".into())]);
         }
 
         {
@@ -862,15 +813,8 @@ fn test_two_connections_same_pubkey_different_filters() {
                 sig: "sig".into(),
             };
             let responses2 = registry3.match_event(&resp_event).await;
-            assert!(responses2.contains(&RegistryResponse::WakeUp(2)));
-            assert!(responses2.contains(&RegistryResponse::Send {
-                recipient_id: 2,
-                sub_id: "app_sub".into()
-            }));
-            assert!(!responses2.contains(&RegistryResponse::Send {
-                recipient_id: 1,
-                sub_id: "wallet_sub".into()
-            }));
+            // The other connection shares the routing key, not the kind.
+            assert_eq!(responses2, vec![(2, "app_sub".into())]);
         }
     });
 }
@@ -880,19 +824,6 @@ fn authors_filter(pk: &str) -> Filter {
         authors: Some(vec![pk.into()]),
         ..Default::default()
     }
-}
-
-fn send_targets(responses: &[RegistryResponse]) -> Vec<(u32, String)> {
-    responses
-        .iter()
-        .filter_map(|r| match r {
-            RegistryResponse::Send {
-                recipient_id,
-                sub_id,
-            } => Some((*recipient_id, sub_id.clone())),
-            RegistryResponse::WakeUp(_) => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -912,7 +843,7 @@ fn test_subscribe_same_subscription_twice_is_idempotent() {
 
         let event = crate::common::test_helpers::test_event("e1", "pk", 23194, vec![], 0);
         assert_eq!(
-            send_targets(&registry.match_event(&event).await),
+            registry.match_event(&event).await,
             vec![(1, "s1".to_string())]
         );
     });
@@ -980,7 +911,7 @@ fn test_match_event_delivers_to_every_connection_of_a_subscription() {
             .unwrap();
 
         let event = crate::common::test_helpers::test_event("e1", "pk", 23194, vec![], 0);
-        let mut targets = send_targets(&registry.match_event(&event).await);
+        let mut targets = registry.match_event(&event).await;
         targets.sort();
         assert_eq!(
             targets,
@@ -1007,7 +938,7 @@ fn test_match_event_delivers_to_connections_with_different_sub_ids() {
             .unwrap();
 
         let event = crate::common::test_helpers::test_event("r1", "wallet", 23195, vec![], 0);
-        let mut targets = send_targets(&registry.match_event(&event).await);
+        let mut targets = registry.match_event(&event).await;
         targets.sort();
         assert_eq!(
             targets,
@@ -1042,7 +973,7 @@ fn test_match_event_delivers_once_per_connection_per_sub_id() {
 
         let event = crate::common::test_helpers::test_event("e1", "pk", 23194, vec![], 0);
         assert_eq!(
-            send_targets(&registry.match_event(&event).await),
+            registry.match_event(&event).await,
             vec![(1, "s1".to_string())]
         );
     });
@@ -1481,7 +1412,7 @@ fn test_e_tag_only_filter_routes_live() {
             .unwrap();
 
         let responses = registry.match_event(&response_event("resp1", "req1")).await;
-        assert_eq!(send_targets(&responses), vec![(1, "sub-e".into())]);
+        assert_eq!(responses, vec![(1, "sub-e".into())]);
         assert!(
             registry
                 .storage
@@ -1511,7 +1442,7 @@ fn test_e_tag_only_filter_requires_matching_kind() {
             vec![Tag::E("req1".into(), vec![])],
             1000,
         );
-        assert_eq!(send_targets(&registry.match_event(&deletion).await), []);
+        assert_eq!(registry.match_event(&deletion).await, []);
     });
 }
 
@@ -1529,11 +1460,7 @@ fn test_e_tag_only_filter_survives_hibernation() {
             .match_event(&response_event("resp1", "req1"))
             .await;
 
-        assert!(responses.contains(&RegistryResponse::WakeUp(1)));
-        assert!(responses.contains(&RegistryResponse::Send {
-            recipient_id: 1,
-            sub_id: "sub-e".into()
-        }));
+        assert!(responses.contains(&(1, "sub-e".into())));
     });
 }
 
@@ -1547,7 +1474,7 @@ fn test_ids_only_filter_routes_live() {
             .unwrap();
 
         let responses = registry.match_event(&response_event("resp1", "req1")).await;
-        assert_eq!(send_targets(&responses), vec![(1, "sub-id".into())]);
+        assert_eq!(responses, vec![(1, "sub-id".into())]);
         assert!(
             registry
                 .storage
@@ -1574,11 +1501,7 @@ fn test_ids_only_filter_survives_hibernation() {
             .match_event(&response_event("resp1", "req1"))
             .await;
 
-        assert!(responses.contains(&RegistryResponse::WakeUp(1)));
-        assert!(responses.contains(&RegistryResponse::Send {
-            recipient_id: 1,
-            sub_id: "sub-id".into()
-        }));
+        assert!(responses.contains(&(1, "sub-id".into())));
     });
 }
 
@@ -1622,7 +1545,7 @@ fn test_unsubscribe_keeps_other_subscription_in_same_index() {
         registry.unsubscribe(1, "sub-a".into()).await;
 
         let responses = registry.match_event(&response_event("resp1", "req1")).await;
-        assert_eq!(send_targets(&responses), vec![(1, "sub-b".into())]);
+        assert_eq!(responses, vec![(1, "sub-b".into())]);
     });
 }
 
@@ -1695,12 +1618,12 @@ fn test_subscribe_replaces_existing_subscription_at_limit() {
 
         let alice = crate::common::test_helpers::test_event("e1", "alice", 23194, vec![], 0);
         assert!(
-            send_targets(&registry.match_event(&alice).await).is_empty(),
+            registry.match_event(&alice).await.is_empty(),
             "the replaced filter must no longer route"
         );
         let bob = crate::common::test_helpers::test_event("e2", "bob", 23194, vec![], 0);
         assert_eq!(
-            send_targets(&registry.match_event(&bob).await),
+            registry.match_event(&bob).await,
             vec![(1, "s1".to_string())],
             "the new filter must route"
         );
@@ -2646,7 +2569,7 @@ fn test_failed_new_subscription_is_not_live() {
         assert!(!has_subscription(&registry, 1, "lost"));
         assert_eq!(registry.index.sub_count(1), 1);
         let bob = crate::common::test_helpers::test_event("e1", "bob", 23194, vec![], 0);
-        assert_eq!(send_targets(&registry.match_event(&bob).await), []);
+        assert_eq!(registry.match_event(&bob).await, []);
     });
 }
 
@@ -2669,11 +2592,11 @@ fn test_failed_replace_keeps_previous_filters_live() {
 
         let alice = crate::common::test_helpers::test_event("e1", "alice", 23194, vec![], 0);
         assert_eq!(
-            send_targets(&registry.match_event(&alice).await),
+            registry.match_event(&alice).await,
             vec![(1, "s".to_string())]
         );
         let bob = crate::common::test_helpers::test_event("e2", "bob", 23194, vec![], 0);
-        assert_eq!(send_targets(&registry.match_event(&bob).await), []);
+        assert_eq!(registry.match_event(&bob).await, []);
     });
 }
 
@@ -3398,7 +3321,7 @@ fn test_event_after_wake_reads_keys_and_connections_in_two_calls() {
         let responses = registry.match_event(&request_to("wallet")).await;
 
         assert_eq!(registry.storage.ops.get(), 2);
-        let mut sent: Vec<u32> = send_targets(&responses).iter().map(|t| t.0).collect();
+        let mut sent: Vec<u32> = responses.iter().map(|t| t.0).collect();
         sent.sort_unstable();
         assert_eq!(sent, vec![1, 2, 3]);
     });
@@ -3431,7 +3354,7 @@ fn test_unreadable_connection_is_not_pruned_from_its_routing_key() {
             Some(&serde_json::json!([1]))
         );
         let responses = registry.match_event(&request_to("wallet")).await;
-        assert_eq!(send_targets(&responses), vec![(1, "s".to_string())]);
+        assert_eq!(responses, vec![(1, "s".to_string())]);
     });
 }
 

@@ -55,13 +55,9 @@ fn test_engine_req_storage() {
         let msg = ClientMessage::from_json(&req).unwrap();
         let responses = handle_typed(&mut engine, 1, msg).await;
 
-        assert!(responses.iter().any(|r| {
-            if let EngineResponse::Send { message, .. } = r {
-                matches!(message, RelayMessage::Eose(_))
-            } else {
-                false
-            }
-        }));
+        assert!(responses
+            .iter()
+            .any(|r| matches!(r.message, RelayMessage::Eose(_))));
     });
 }
 
@@ -125,7 +121,7 @@ fn test_virtual_connection_lifecycle() {
         let responses = route_verified(&mut engine, 2, event).await;
 
         assert!(responses.iter().any(|r| {
-            if let EngineResponse::Send {
+            if let EngineResponse {
                 recipient_id,
                 message: RelayMessage::Event(_, event),
             } = r
@@ -153,7 +149,7 @@ fn test_virtual_connection_lifecycle() {
         .await;
         assert!(
             !responses_after.iter().any(|r| {
-                matches!(r, EngineResponse::Send { recipient_id, .. } if *recipient_id == id)
+                matches!(r, EngineResponse { recipient_id, .. } if *recipient_id == id)
             }),
             "closed subscription should not receive events"
         );
@@ -195,15 +191,10 @@ fn test_engine_wakeup_logic() {
 
         let responses = route_verified(&mut engine, 99, event).await;
 
-        // 3. Verify that a WakeUp response was returned
-        assert!(responses
-            .iter()
-            .any(|r| matches!(r, EngineResponse::WakeUp { connection_id: 42 })));
-
-        // 4. Verify that a Data response was ALSO returned (since matching happens after loading)
+        // 3. The subscription is loaded before matching, so the event reaches it
         assert!(responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send {
+            EngineResponse {
                 recipient_id: 42,
                 ..
             }
@@ -233,7 +224,7 @@ fn test_engine_uses_clock_for_event_verification() {
         let responses = handle_typed(&mut engine, 1, msg).await;
 
         let ok_response = responses.iter().find_map(|r| {
-            if let EngineResponse::Send {
+            if let EngineResponse {
                 message: RelayMessage::Ok(_, success, msg),
                 ..
             } = r
@@ -268,7 +259,7 @@ fn test_engine_uses_clock_for_event_verification() {
         let responses = handle_typed(&mut engine, 1, msg).await;
 
         let ok_response = responses.iter().find_map(|r| {
-            if let EngineResponse::Send {
+            if let EngineResponse {
                 message: RelayMessage::Ok(_, success, msg),
                 ..
             } = r
@@ -645,7 +636,7 @@ fn test_on_terminate_removes_state() {
         .await;
         assert!(
             !responses_after.iter().any(|r| {
-                matches!(r, EngineResponse::Send { recipient_id, .. } if *recipient_id == 1)
+                matches!(r, EngineResponse { recipient_id, .. } if *recipient_id == 1)
             }),
             "terminated connection should not receive events"
         );
@@ -725,13 +716,9 @@ fn test_req_filter_too_broad() {
 
         let msg = ClientMessage::Req("sub1".into(), vec![Filter::default()]);
         let responses = handle_typed(&mut engine, 1, msg).await;
-        assert!(responses.iter().any(|r| {
-            if let EngineResponse::Send { message, .. } = r {
-                matches!(message, RelayMessage::Closed(_, _))
-            } else {
-                false
-            }
-        }));
+        assert!(responses
+            .iter()
+            .any(|r| matches!(r.message, RelayMessage::Closed(_, _))));
     });
 }
 
@@ -759,23 +746,17 @@ fn test_handle_req_returns_closed_on_storage_failure() {
             .await;
 
         assert_eq!(responses.len(), 1, "should only have CLOSED response");
-        match &responses[0] {
-            EngineResponse::Send {
-                recipient_id,
-                message,
-            } => {
-                assert_eq!(*recipient_id, 1);
-                match message {
-                    RelayMessage::Closed(sub_id, reason) => {
-                        assert_eq!(sub_id, "sub1");
-                        assert_eq!(reason, "error: could not save subscription");
-                    }
-                    other => panic!("expected CLOSED, got: {other:?}"),
-                }
+        let EngineResponse {
+            recipient_id,
+            message,
+        } = &responses[0];
+        assert_eq!(*recipient_id, 1);
+        match message {
+            RelayMessage::Closed(sub_id, reason) => {
+                assert_eq!(sub_id, "sub1");
+                assert_eq!(reason, "error: could not save subscription");
             }
-            other @ EngineResponse::WakeUp { .. } => {
-                panic!("expected EngineResponse::Send, got: {other:?}")
-            }
+            other => panic!("expected CLOSED, got: {other:?}"),
         }
     });
 }
@@ -804,23 +785,17 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
             .await;
 
         assert_eq!(responses.len(), 1, "should only have CLOSED response");
-        match &responses[0] {
-            EngineResponse::Send {
-                recipient_id,
-                message,
-            } => {
-                assert_eq!(*recipient_id, 1);
-                match message {
-                    RelayMessage::Closed(sub_id, reason) => {
-                        assert_eq!(sub_id, "sub1");
-                        assert_eq!(reason, "error: could not save subscription");
-                    }
-                    other => panic!("expected CLOSED, got: {other:?}"),
-                }
+        let EngineResponse {
+            recipient_id,
+            message,
+        } = &responses[0];
+        assert_eq!(*recipient_id, 1);
+        match message {
+            RelayMessage::Closed(sub_id, reason) => {
+                assert_eq!(sub_id, "sub1");
+                assert_eq!(reason, "error: could not save subscription");
             }
-            other @ EngineResponse::WakeUp { .. } => {
-                panic!("expected EngineResponse::Send, got: {other:?}")
-            }
+            other => panic!("expected CLOSED, got: {other:?}"),
         }
     });
 }
@@ -866,7 +841,7 @@ fn ok_response(responses: &[EngineResponse]) -> (bool, String) {
     responses
         .iter()
         .find_map(|r| match r {
-            EngineResponse::Send {
+            EngineResponse {
                 message: RelayMessage::Ok(_, success, msg),
                 ..
             } => Some((*success, msg.clone())),
@@ -960,7 +935,7 @@ fn test_route_verified_event_deletion_removes_cached_info() {
 
         assert!(!responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send {
+            EngineResponse {
                 message: RelayMessage::Ok(..),
                 ..
             }
@@ -1010,7 +985,7 @@ fn test_route_verified_event_delivers_to_subscriber() {
         .await;
         assert!(responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send {
+            EngineResponse {
                 message: RelayMessage::Eose(_),
                 ..
             }
@@ -1023,7 +998,7 @@ fn test_route_verified_event_delivers_to_subscriber() {
         assert!(
             responses.iter().any(|r| matches!(
                 r,
-                EngineResponse::Send {
+                EngineResponse {
                     recipient_id: 2,
                     message: RelayMessage::Event(sub_id, e),
                 } if sub_id == "sub1" && e.id == event_id
@@ -1055,9 +1030,16 @@ fn test_route_verified_event_wakes_hibernated_subscriber() {
         let event = signed_event(&wallet_sk(), 23194, vec![], "payload");
         let responses = engine.route_verified_event(event).await;
 
-        assert!(responses
-            .iter()
-            .any(|r| matches!(r, EngineResponse::WakeUp { connection_id: 42 })));
+        assert!(
+            matches!(
+                responses.as_slice(),
+                [EngineResponse {
+                    recipient_id: 42,
+                    message: RelayMessage::Event(..),
+                }]
+            ),
+            "{responses:?}"
+        );
     });
 }
 
@@ -1095,7 +1077,7 @@ fn test_process_req_replays_cached_info() {
             .filter(|r| {
                 matches!(
                     r,
-                    EngineResponse::Send {
+                    EngineResponse {
                         message: RelayMessage::Event(..),
                         ..
                     }
@@ -1108,7 +1090,7 @@ fn test_process_req_replays_cached_info() {
         );
         assert!(matches!(
             responses.last(),
-            Some(EngineResponse::Send { message: RelayMessage::Eose(sub), .. }) if sub == "sub1"
+            Some(EngineResponse { message: RelayMessage::Eose(sub), .. }) if sub == "sub1"
         ));
     });
 }
@@ -1148,7 +1130,7 @@ fn test_process_req_limit_stops_after_cached_info() {
             .filter(|r| {
                 matches!(
                     r,
-                    EngineResponse::Send {
+                    EngineResponse {
                         message: RelayMessage::Event(..),
                         ..
                     }
@@ -1158,7 +1140,7 @@ fn test_process_req_limit_stops_after_cached_info() {
         assert_eq!(events, 1, "limit must cap replayed info events");
         assert!(matches!(
             responses.last(),
-            Some(EngineResponse::Send {
+            Some(EngineResponse {
                 message: RelayMessage::Eose(_),
                 ..
             })
@@ -1197,7 +1179,7 @@ fn test_engine_subscribe_then_load() {
         .await;
         assert!(responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send {
+            EngineResponse {
                 recipient_id: 9,
                 ..
             }
@@ -1294,7 +1276,7 @@ fn replay_events(responses: &[EngineResponse]) -> Vec<(String, String)> {
     responses
         .iter()
         .filter_map(|r| match r {
-            EngineResponse::Send {
+            EngineResponse {
                 message: RelayMessage::Event(sub_id, event),
                 ..
             } => Some((sub_id.clone(), event.id.clone())),
@@ -1327,7 +1309,7 @@ fn test_req_does_not_replay_info_for_a_p_tag_scoped_app() {
         assert_eq!(replay_events(&responses), []);
         assert!(responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send {
+            EngineResponse {
                 message: RelayMessage::Eose(_),
                 ..
             }
@@ -1468,7 +1450,7 @@ fn test_route_delivers_to_every_subscribed_connection() {
         let mut recipients: Vec<(u32, String)> = responses
             .iter()
             .filter_map(|r| match r {
-                EngineResponse::Send {
+                EngineResponse {
                     recipient_id,
                     message: RelayMessage::Event(sub_id, e),
                 } if e.id == event_id => Some((*recipient_id, sub_id.clone())),
@@ -1509,7 +1491,7 @@ fn test_route_delivers_to_same_sub_id_on_two_connections() {
         let mut recipients: Vec<u32> = responses
             .iter()
             .filter_map(|r| match r {
-                EngineResponse::Send {
+                EngineResponse {
                     recipient_id,
                     message: RelayMessage::Event(_, e),
                 } if e.id == event_id => Some(*recipient_id),
@@ -1543,7 +1525,7 @@ fn test_handle_req_rejects_filter_with_too_many_values() {
 
         assert_eq!(responses.len(), 1, "expected only a CLOSED: {responses:?}");
         match &responses[0] {
-            EngineResponse::Send {
+            EngineResponse {
                 recipient_id: 1,
                 message: RelayMessage::Closed(sub_id, reason),
             } => {
@@ -1581,7 +1563,7 @@ fn test_handle_req_rejects_oversized_sub_id() {
 
         assert_eq!(responses.len(), 1, "expected only a CLOSED: {responses:?}");
         match &responses[0] {
-            EngineResponse::Send {
+            EngineResponse {
                 recipient_id: 1,
                 message: RelayMessage::Closed(closed_sub_id, reason),
             } => {
@@ -1628,7 +1610,7 @@ fn test_handle_req_rejects_routing_key_budget_overrun() {
 
         assert_eq!(responses.len(), 1, "expected only a CLOSED: {responses:?}");
         match &responses[0] {
-            EngineResponse::Send {
+            EngineResponse {
                 recipient_id: 1,
                 message: RelayMessage::Closed(sub_id, reason),
             } => {
@@ -1772,7 +1754,7 @@ fn test_maintenance_zero_intervals() {
 
 fn closed_reason(responses: &[EngineResponse]) -> Option<String> {
     responses.iter().find_map(|r| match r {
-        EngineResponse::Send {
+        EngineResponse {
             message: RelayMessage::Closed(_, reason),
             ..
         } => Some(reason.clone()),
@@ -2011,7 +1993,7 @@ fn test_handle_req_accepts_a_sub_id_of_the_maximum_length() {
         assert_eq!(closed_reason(&responses), None);
         assert!(responses.iter().any(|r| matches!(
             r,
-            EngineResponse::Send { message: RelayMessage::Eose(id), .. } if *id == sub_id
+            EngineResponse { message: RelayMessage::Eose(id), .. } if *id == sub_id
         )));
     });
 }
@@ -2020,7 +2002,7 @@ fn test_handle_req_accepts_a_sub_id_of_the_maximum_length() {
 
 fn notice_of(responses: &[EngineResponse]) -> Option<&str> {
     match responses {
-        [EngineResponse::Send {
+        [EngineResponse {
             message: RelayMessage::Notice(text),
             ..
         }] => Some(text),
@@ -2062,7 +2044,7 @@ fn test_malformed_event_with_a_readable_id_gets_ok_false() {
             .handle_frame(1, r#"["EVENT",{"id":"abc","kind":"not a number"}]"#)
             .await;
         match responses.as_slice() {
-            [EngineResponse::Send {
+            [EngineResponse {
                 recipient_id: 1,
                 message: RelayMessage::Ok(id, false, reason),
             }] => {
@@ -2091,7 +2073,7 @@ fn test_ok_comes_before_the_delivered_event() {
         assert!(
             matches!(
                 subscribed.last(),
-                Some(EngineResponse::Send {
+                Some(EngineResponse {
                     message: RelayMessage::Eose(_),
                     ..
                 })
@@ -2104,13 +2086,7 @@ fn test_ok_comes_before_the_delivered_event() {
 
         let sends: Vec<(u32, &RelayMessage)> = responses
             .iter()
-            .filter_map(|r| match r {
-                EngineResponse::Send {
-                    recipient_id,
-                    message,
-                } => Some((*recipient_id, message)),
-                EngineResponse::WakeUp { .. } => None,
-            })
+            .map(|r| (r.recipient_id, &r.message))
             .collect();
         assert!(
             matches!(

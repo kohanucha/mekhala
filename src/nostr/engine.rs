@@ -1,35 +1,27 @@
 use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::PartialClientMessage;
-use super::wallet_registry::{RegistryResponse, Storage, WalletRegistry};
+use super::wallet_registry::{Storage, WalletRegistry};
 use super::{ClientMessage, Event, Filter, Limits, RelayMessage};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info, log_warn};
 use std::collections::HashSet;
 
-/// An action the transport must perform after the engine handles a message.
+/// A message the transport must deliver after the engine handles a frame. The
+/// recipient's socket may be hibernating or gone; finding that out is the
+/// transport's job.
 #[derive(Debug, PartialEq, Eq)]
-pub enum EngineResponse {
-    /// Send a serialized relay message to the given connection.
-    Send {
-        recipient_id: u32,
-        message: RelayMessage,
-    },
-    /// Hydrate a hibernating connection so its live state is loaded.
-    WakeUp { connection_id: u32 },
+pub struct EngineResponse {
+    pub recipient_id: u32,
+    pub message: RelayMessage,
 }
 
 impl EngineResponse {
     /// Convenience constructor for a delivery action.
     pub fn send(recipient_id: u32, message: RelayMessage) -> Self {
-        Self::Send {
+        Self {
             recipient_id,
             message,
         }
-    }
-
-    /// Convenience constructor for a wake-up action.
-    pub fn wake_up(connection_id: u32) -> Self {
-        Self::WakeUp { connection_id }
     }
 }
 
@@ -230,33 +222,19 @@ impl<S: Storage> NostrEngine<S> {
 
     /// Route event to subscribers without sending OK (caller already sent it).
     async fn route_event(&mut self, event: Event) -> Vec<EngineResponse> {
-        let mut responses = Vec::new();
-
-        let registry_responses = self.registry.match_event(&event).await;
+        let matches = self.registry.match_event(&event).await;
         log_debug!(
             "event kind={} pk={} → {} subscribers",
             event.kind,
             short(&event.pubkey, 8),
-            registry_responses.len()
+            matches.len()
         );
-        for resp in registry_responses {
-            match resp {
-                RegistryResponse::Send {
-                    recipient_id,
-                    sub_id,
-                } => {
-                    responses.push(EngineResponse::send(
-                        recipient_id,
-                        RelayMessage::Event(sub_id, event.clone()),
-                    ));
-                }
-                RegistryResponse::WakeUp(recipient_id) => {
-                    responses.push(EngineResponse::wake_up(recipient_id));
-                }
-            }
-        }
-
-        responses
+        matches
+            .into_iter()
+            .map(|(id, sub_id)| {
+                EngineResponse::send(id, RelayMessage::Event(sub_id, event.clone()))
+            })
+            .collect()
     }
 
     async fn process_req(

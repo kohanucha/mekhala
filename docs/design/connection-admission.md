@@ -41,9 +41,11 @@ the new instance never gets a close event for them. Their `conn:` state and
 only prunes ids whose `conn:` is missing, and here it is present. Two paths
 remove them:
 
-- **On the next event** (`process_responses`): a `WakeUp` whose socket is not
-  in `get_websockets()` calls `on_terminate` and skips any send to that id.
-  Hibernated sockets stay listed, so a missing one is really gone.
+- **On the next delivery** (`process_responses`): a recipient whose socket is
+  not in `get_websockets()` gets `on_terminate`, and any later send to that id
+  is skipped. Hibernated sockets stay listed, so a missing one is really gone.
+  An event that shares only a routing key with the subscription, not its
+  filter, delivers nothing and leaves the connection to the alarm.
 - **On the alarm** (`WalletRegistry::prune_orphaned_connections`): compares the
   `conn:` keys with the live socket ids and removes the rest, for subscribers
   no event ever reaches. A full pass runs at most once per
