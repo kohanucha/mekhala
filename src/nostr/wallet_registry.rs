@@ -479,7 +479,14 @@ impl<S: Storage> WalletRegistry<S> {
     ///
     /// Also drops the connection from any `pk:`/`eid:`/`etag:` key that no
     /// remaining subscription references.
+    ///
+    /// Loads the connection itself, since after hibernation only `conn:<id>`
+    /// knows the subscription. If it cannot be read nothing changes.
     pub async fn unsubscribe(&mut self, conn_id: u32, sub_id: String) {
+        if let Err(e) = self.load(conn_id).await {
+            log_error!("unsubscribe load failed: conn={}: {}", conn_id, e);
+            return;
+        }
         // A `CLOSE` for a subscription this connection does not have changes
         // nothing, so there is no state to persist. Rewriting the snapshot
         // anyway would charge the connection's whole routing index — up to

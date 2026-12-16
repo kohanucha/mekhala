@@ -314,16 +314,6 @@ impl<S: Storage> NostrEngine<S> {
         orphans
     }
 
-    /// Restores the connection's subscriptions from storage into the live
-    /// index; returns whether it has subscriptions afterwards.
-    ///
-    /// # Errors
-    ///
-    /// When the connection's state could not be read.
-    pub async fn load(&mut self, conn_id: u32) -> Result<bool, super::StorageError> {
-        self.registry.load(conn_id).await
-    }
-
     /// Whether the connection holds at least one subscription right now,
     /// loading its persisted state first.
     pub async fn has_subscriptions(&mut self, conn_id: u32) -> bool {
