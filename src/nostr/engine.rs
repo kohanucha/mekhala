@@ -1,7 +1,8 @@
 use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::PartialClientMessage;
+use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
-use super::{ClientMessage, Event, Filter, Limits, RelayMessage};
+use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info, log_warn};
 use std::collections::HashSet;
@@ -89,10 +90,18 @@ impl<S: Storage> NostrEngine<S> {
         );
         match self.validate_event(&event) {
             Ok(()) => {
-                log_debug!("✓ EVENT accepted id={}", short(&event.id, 8));
-                let ok = RelayMessage::Ok(event.id.clone(), true, String::new());
+                let event_id = event.id.clone();
+                let routed = match self.route_verified_event(event).await {
+                    Ok(routed) => routed,
+                    Err(e) => {
+                        let error = RelayMessage::Ok(event_id, false, e.to_string());
+                        return vec![EngineResponse::send(conn_id, error)];
+                    }
+                };
+                log_debug!("✓ EVENT accepted id={}", short(&event_id, 8));
+                let ok = RelayMessage::Ok(event_id, true, String::new());
                 let mut responses = vec![EngineResponse::send(conn_id, ok)];
-                responses.extend(self.route_verified_event(event).await);
+                responses.extend(routed);
                 responses
             }
             Err((event_id, error)) => {
@@ -113,18 +122,27 @@ impl<S: Storage> NostrEngine<S> {
             .map_err(|e| (event.id.clone(), e.to_string()))
     }
 
-    /// Route a pre-verified event. Does NOT send OK — the caller is responsible
-    /// for sending OK immediately upon successful validation (per NIP-01).
-    pub async fn route_verified_event(&mut self, event: Event) -> Vec<EngineResponse> {
+    /// Routes a pre-verified event. Does NOT send `OK`: the caller answers with
+    /// it, or with the error when an info event could not be saved.
+    pub async fn route_verified_event(
+        &mut self,
+        event: Event,
+    ) -> Result<Vec<EngineResponse>, RelayError> {
         if event.kind == 13194 {
-            log_info!("info cached: pk={}", short(&event.pubkey, 8));
-            if !self.registry.info.cache(event.clone()).await {
-                return Vec::new();
+            match self.registry.info.cache(event.clone()).await {
+                CacheOutcome::Current => {
+                    log_info!("info cached: pk={}", short(&event.pubkey, 8));
+                }
+                CacheOutcome::Superseded => return Ok(Vec::new()),
+                CacheOutcome::Failed => {
+                    let reason = "could not save info event".to_string();
+                    return Err(RelayError::Generic(reason));
+                }
             }
         } else if event.kind == 5 {
             self.registry.info.apply_deletion(&event).await;
         }
-        self.route_event(event).await
+        Ok(self.route_event(event).await)
     }
 
     /// Handles a `REQ`: rejects oversized subscriptions and overly broad

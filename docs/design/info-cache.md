@@ -134,6 +134,8 @@ and `SUB_MAX_PER_CONN` already bound. See ADR 0003.
 write fails, memory, the hint and the previous event's `infoid:` mapping stay
 as they were. When the cached event cannot be read, nothing is written: the
 replaceable rule needs it, and without it a replayed older event would win.
+Either way the wallet gets `OK false` (`error: could not save info event`), so
+it knows to send the event again, and the event is not routed.
 
 ## Scope: author-only discovery
 
