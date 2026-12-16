@@ -4,7 +4,7 @@
 PORT=8787
 LOG_FILE="test/wrangler.log"
 # Ports of the private relays some scenarios start (test/lib/ports.js).
-PRIVATE_PORTS="$(seq 8788 8810)"
+PRIVATE_PORTS="$(seq 8788 8811)"
 # The shared relay's storage, fresh for every run so no state from an earlier
 # run (or from `npx wrangler dev` by hand) can decide a result.
 STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mekhala-shared-XXXXXX")"

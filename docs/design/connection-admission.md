@@ -15,6 +15,12 @@ Every WebSocket upgrade passes three gates in
    a hibernated wallet would delete its `conn:`, while a full relay only
    costs the newcomer a 429.
 
+   Only open sockets count here. One the relay closed stays in
+   `get_websockets()` as closing until the client answers, which a client
+   that lost its network never does: counting it would keep its slot, and
+   eviction would pick it again instead of a client that can be closed. The
+   first two caps do count closing sockets, so one client cannot pile them up.
+
 The identity is decided in the Worker, not in the Durable Object: `connect()`
 reads `cf.asn()` and `CF-Connecting-IP`, hashes the address into a fixed-length
 tag, then sets `x-mekhala-client-ip-tag` / `x-mekhala-client-asn` on the

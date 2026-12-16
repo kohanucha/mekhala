@@ -72,6 +72,7 @@ const PRIVATE = [
   admission.testPerAddressLimits,
   sweeps.testIdleConnectionSweep,
   admission.testConnectionEviction,
+  admission.testSilentClientFreesItsSlot,
   admission.testEvictionPicksTheLongestIdle,
   admission.testIdentityHeadersCannotBeForged,
   budget.testMessageBudget,

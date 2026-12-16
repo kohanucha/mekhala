@@ -1,6 +1,6 @@
 use crate::cloudflare::config::CloudflareConfig;
 use crate::cloudflare::connection::{
-    admit, attachment_of, reserve_id_block, Admission, AdmissionLimits, Attachment,
+    admit, attachment_of, is_open, reserve_id_block, Admission, AdmissionLimits, Attachment,
     ConnectionRegistry,
 };
 use crate::cloudflare::create_cors_response;
@@ -395,7 +395,10 @@ impl CloudflareTransport {
         };
         let now = crate::util::now();
         let sockets = self.state.get_websockets();
+        // The address and network caps count closing sockets too, so a client
+        // cannot pile them up; only an open one holds a slot of the total.
         let existing: Vec<Attachment> = sockets.iter().filter_map(attachment_of).collect();
+        let open = sockets.iter().filter(|ws| is_open(ws)).count();
         let candidate = Attachment {
             id: 0,
             ip_tag: identity.ip_tag,
@@ -403,7 +406,7 @@ impl CloudflareTransport {
             last_seen: now,
         };
 
-        let admission = admit(&existing, sockets.len(), &candidate, &limits);
+        let admission = admit(&existing, open, &candidate, &limits);
         match admission {
             Admission::Accept | Admission::Full => {}
             Admission::IpAtCapacity => {
@@ -427,19 +430,12 @@ impl CloudflareTransport {
             return Response::error("Service Unavailable", 503);
         };
 
-        let mut freed = 0usize;
-        if admission == Admission::Full {
-            if !self.reclaim_idle_slot(&existing, now).await {
-                log_warn!(
-                    "✗ connection rejected: max={} connections reached",
-                    limits.total
-                );
-                return Response::error("Too Many Requests", 429);
-            }
-            // The evicted socket stays in `get_websockets()` until its close
-            // propagates, so its slot is counted as freed rather than read
-            // back as still occupied.
-            freed = 1;
+        if admission == Admission::Full && !self.reclaim_idle_slot(now).await {
+            log_warn!(
+                "✗ connection rejected: max={} connections reached",
+                limits.total
+            );
+            return Response::error("Too Many Requests", 429);
         }
 
         let WebSocketPair { client, server } = WebSocketPair::new()?;
@@ -452,7 +448,7 @@ impl CloudflareTransport {
             let mut connections = self.connections.borrow_mut();
             // Re-read the live count: an await above may have admitted
             // another connection.
-            if self.state.get_websockets().len() >= limits.total.saturating_add(freed) {
+            if self.open_sockets().len() >= limits.total {
                 log_warn!(
                     "✗ connection rejected: max={} connections reached",
                     limits.total
@@ -465,13 +461,20 @@ impl CloudflareTransport {
         log_info!(
             "+ conn={} accepted count={}/{}",
             connection_id,
-            self.state.get_websockets().len(),
+            self.open_sockets().len(),
             limits.total
         );
 
         self.arm_sweep().await;
 
         Response::from_websocket(client)
+    }
+
+    /// Sockets that are still open, without those closing (see [`is_open`]).
+    fn open_sockets(&self) -> Vec<WebSocket> {
+        let mut sockets = self.state.get_websockets();
+        sockets.retain(is_open);
+        sockets
     }
 
     /// Closes the longest-idle connection that holds no subscription to make
@@ -484,14 +487,16 @@ impl CloudflareTransport {
     ///
     /// Every candidate may be checked: a subscribed one is read from storage
     /// only the first time after a wake, then answered from memory.
-    async fn reclaim_idle_slot(&self, existing: &[Attachment], now: u64) -> bool {
+    async fn reclaim_idle_slot(&self, now: u64) -> bool {
         let min_idle = u64::try_from(self.config.evict_min_idle_seconds).unwrap_or(u64::MAX);
         // Order and eligibility both use the merged activity time: an
         // attachment can lag the memory record by up to the refresh interval,
         // and sorting on it alone could hide the real oldest candidate.
-        let mut candidates: Vec<(u64, u32)> = existing
+        let mut candidates: Vec<(u64, u32)> = self
+            .open_sockets()
             .iter()
-            .map(|attachment| (self.idle_since(attachment), attachment.id))
+            .filter_map(attachment_of)
+            .map(|attachment| (self.idle_since(&attachment), attachment.id))
             .collect();
         candidates.sort_unstable();
 
@@ -541,7 +546,7 @@ impl CloudflareTransport {
         let now = crate::util::now();
         let mut closed = 0usize;
 
-        for ws in self.state.get_websockets() {
+        for ws in self.open_sockets() {
             let Some(attachment) = attachment_of(&ws) else {
                 continue;
             };
