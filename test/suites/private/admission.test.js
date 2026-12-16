@@ -78,12 +78,18 @@ export async function testPerAddressLimits() {
 export async function testConnectionEviction() {
   console.log("\n--- Testing connection slot reclaiming ---");
 
-  const vars = { CONN_MAX_TOTAL: 2, CONN_EVICT_MIN_IDLE_SECONDS: 2 };
+  const vars = { CONN_MAX_TOTAL: 4, CONN_EVICT_MIN_IDLE_SECONDS: 2 };
 
   await withRelay({ port: PORTS.eviction, vars }, async ({ wsURL }) => {
-    const wallet = await connect(wsURL);
-    wallet.send(JSON.stringify(["REQ", "evict-wallet", WALLET_FILTER]));
-    await waitForEose(wallet, "evict-wallet");
+    // Quiet wallets idle longer than the client that can be closed: they must
+    // not hide it.
+    const wallets = [];
+    for (let i = 0; i < 3; i++) {
+      const wallet = await connect(wsURL);
+      wallet.send(JSON.stringify(["REQ", "evict-wallet", WALLET_FILTER]));
+      await waitForEose(wallet, "evict-wallet");
+      wallets.push(wallet);
+    }
 
     const idle = await connect(wsURL);
     await wait(3500);
@@ -100,13 +106,13 @@ export async function testConnectionEviction() {
       "the idle connection should be the one that was closed",
     );
     check(
-      wallet.readyState === WebSocket.OPEN,
+      wallets.every((wallet) => wallet.readyState === WebSocket.OPEN),
       "a connection holding a subscription must never be evicted",
     );
-    console.log("✅ Full relay reclaimed an idle slot and kept the subscribed wallet.");
+    console.log("✅ Full relay reclaimed an idle slot and kept the subscribed wallets.");
 
     newcomer.close();
-    wallet.close();
+    wallets.forEach((wallet) => wallet.close());
   });
 }
 

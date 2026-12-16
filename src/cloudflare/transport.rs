@@ -29,11 +29,6 @@ use worker::{
 /// the idle sweep can underestimate a connection's real age by at most this.
 const ATTACHMENT_REFRESH_SECONDS: u64 = 30;
 
-/// Storage reads allowed per eviction attempt. Deciding whether a candidate
-/// is evictable costs one read, and a full relay must not turn every connect
-/// attempt into a fan-out of reads.
-const MAX_EVICTION_CHECKS: usize = 3;
-
 /// Largest text frame the relay reads; a larger one gets a `NOTICE`.
 const MAX_FRAME_BYTES: usize = 128 * 1024;
 
@@ -486,6 +481,9 @@ impl CloudflareTransport {
     /// client the relay exists for. Candidates are considered oldest first
     /// and only past `CONN_EVICT_MIN_IDLE_SECONDS`, so a client that just
     /// connected still has time to subscribe.
+    ///
+    /// Every candidate may be checked: a subscribed one is read from storage
+    /// only the first time after a wake, then answered from memory.
     async fn reclaim_idle_slot(&self, existing: &[Attachment], now: u64) -> bool {
         let min_idle = u64::try_from(self.config.evict_min_idle_seconds).unwrap_or(u64::MAX);
         // Order and eligibility both use the merged activity time: an
@@ -497,7 +495,7 @@ impl CloudflareTransport {
             .collect();
         candidates.sort_unstable();
 
-        for (seen, id) in candidates.into_iter().take(MAX_EVICTION_CHECKS) {
+        for (seen, id) in candidates {
             if now.saturating_sub(seen) < min_idle {
                 // Sorted oldest first: every remaining candidate is younger.
                 break;
