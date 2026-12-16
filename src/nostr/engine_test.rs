@@ -2208,6 +2208,21 @@ fn test_kind_5_deletion_by_address_removes_only_what_it_names() {
                 ],
                 true,
             ),
+            // An `e` tag for another event does not hide the `a` tag.
+            (
+                vec![
+                    Tag::E(hex_key("old info"), vec![]),
+                    tag("a", format!("13194:{wallet}:")),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    Tag::E(hex_key("old info"), vec![]),
+                    tag("a", format!("30023:{wallet}:post")),
+                ],
+                true,
+            ),
         ];
         for (tags, kept) in cases {
             let mut engine = new_test_engine();

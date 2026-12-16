@@ -115,7 +115,8 @@ wallet's own new info event is unaffected, since it is signed with a later
 `created_at`: a deletion by `e` tag must name the cached event's id, and one
 by `a` or `k` tag (or neither) removes only an event no later than its own
 `created_at` (NIP-09), so replaying an old deletion leaves it in place. A
-deletion whose `a` and `k` tags name only other events leaves it too.
+deletion whose `a` and `k` tags name only other events leaves it too. Next to
+`e` tags, an `a` tag still counts, but a `k` tag only describes the ids.
 
 Trade-off: TTL is measured against `created_at`, which the publisher controls.
 A wallet that republishes or stays subscribed keeps its entry; one that does
