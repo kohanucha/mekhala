@@ -51,7 +51,9 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
   first created: changing it later does not move an existing object
 - `LOG_INFO` - optional, default: off. `1` or `true` adds info and debug lines
   to the log; without it only warnings and errors are written, so routine
-  lines cannot use up the Workers Logs daily quota. The test harness sets it.
+  lines cannot use up the Workers Logs daily quota. A refused frame (one that
+  does not parse, an invalid event, a rejected `REQ`) is an info line too, so
+  set it to see why a client is refused. The test harness sets it.
 - `CONN_MAX_TOTAL` - optional, default: 100
 - `CONN_MAX_PER_IP` - optional, default: 10, `0` disables (see
   `docs/design/connection-admission.md`)
