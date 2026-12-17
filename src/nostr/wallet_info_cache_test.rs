@@ -248,7 +248,7 @@ fn test_hibernation_does_not_resurrect_stale_info_event() {
             .await;
 
         // Restoring the old connection must not clobber the newer event.
-        assert!(restarted.load(1).await.unwrap());
+        assert!(restarted.has_subscriptions(1).await);
         assert_eq!(
             restarted.info.events.get("wallet").map(|e| e.id.clone()),
             Some("info2".into()),

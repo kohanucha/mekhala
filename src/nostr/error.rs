@@ -58,12 +58,6 @@ impl From<&str> for StorageError {
     }
 }
 
-impl From<serde_json::Error> for RelayError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::SerializationError(e.to_string())
-    }
-}
-
 impl From<hex::FromHexError> for RelayError {
     fn from(e: hex::FromHexError) -> Self {
         Self::MalformedHex(e.to_string())

@@ -311,13 +311,9 @@ impl DurableObject for CloudflareTransport {
 impl CloudflareTransport {
     /// Charges one inbound frame against the connection's message budget.
     ///
-    /// Every frame costs something once it is handled: a `REQ` re-reads and
-    /// rewrites the connection's routing index (up to
-    /// `SUB_MAX_ROUTING_KEYS` keys), an `EVENT` pays a signature
-    /// check, and a `CLOSE` used to rewrite the whole snapshot even when it
-    /// named a subscription that was not there. Without a budget one client can
-    /// spend the single Durable Object's time — which every connection of the
-    /// region shares — on any of those.
+    /// A `REQ` reads and writes every routing key it names and an `EVENT` pays
+    /// a signature check, so without a budget one client could spend the time
+    /// of the single Durable Object every connection shares.
     ///
     /// Returns `false` when the budget is spent and the socket has been asked
     /// to close, so the caller stops before parsing or storage work.

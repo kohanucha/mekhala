@@ -6,7 +6,7 @@
 #   scripts/ci-local.sh clippy doc    run only the named gates
 #
 # The integration gate stops every `wrangler dev` and `workerd` process on the
-# machine and uses ports 8787-8810.
+# machine and uses ports 8787-8812.
 gates="fmt clippy clippy-wasm doc msrv coverage deny integration mutants"
 
 gate_fmt() { cargo fmt --all -- --check; }
