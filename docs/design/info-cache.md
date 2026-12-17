@@ -138,6 +138,10 @@ replaceable rule needs it, and without it a replayed older event would win.
 Either way the wallet gets `OK false` (`error: could not save info event`), so
 it knows to send the event again, and the event is not routed.
 
+A deletion follows the same rule. When storage cannot read or remove the info
+event, the author gets `OK false` (`error: could not delete info event`), the
+event stays cached and the deletion is not routed.
+
 ## Scope: author-only discovery
 
 The cache is keyed by author, so a `REQ` can only replay an event whose author is
