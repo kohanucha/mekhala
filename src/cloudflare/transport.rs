@@ -248,7 +248,7 @@ impl DurableObject for CloudflareTransport {
         }
         if let WebSocketIncomingMessage::String(text) = message {
             if text.len() > MAX_FRAME_BYTES {
-                log_warn!("message too large: {} bytes", text.len());
+                log_info!("message too large: {} bytes", text.len());
                 let _ = websocket.send_with_str(
                     crate::nostr::RelayMessage::Notice("message too large".into()).to_json(),
                 );
@@ -271,7 +271,7 @@ impl DurableObject for CloudflareTransport {
             Ok(())
         } else {
             let _engine = self.engine.lock().await;
-            log_warn!("binary message not supported");
+            log_info!("binary message not supported");
             let _ = websocket.send_with_str(
                 crate::nostr::RelayMessage::Notice("binary not supported".into()).to_json(),
             );

@@ -4,7 +4,7 @@ use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
 use crate::util::{short, LOG_TEXT_BYTES};
-use crate::{log_debug, log_error, log_info, log_warn};
+use crate::{log_debug, log_info};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -69,7 +69,7 @@ impl<S: Storage> NostrEngine<S> {
                 self.process_close(conn_id, sub_id).await
             }
             Err(e) => {
-                log_error!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
+                log_info!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
                 let message = match PartialClientMessage::from_json(text) {
                     Some(PartialClientMessage::Event(id)) => {
                         RelayMessage::Ok(id, false, format!("parse failed: {e}"))
@@ -106,7 +106,7 @@ impl<S: Storage> NostrEngine<S> {
                 responses
             }
             Err((event_id, error)) => {
-                log_warn!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error);
+                log_info!("✗ EVENT rejected id={}: {}", short(&event_id, 8), error);
                 vec![EngineResponse::send(
                     conn_id,
                     RelayMessage::Ok(event_id, false, error),
@@ -229,7 +229,7 @@ impl<S: Storage> NostrEngine<S> {
             .subscribe(id, sub_id.clone(), filters.clone())
             .await
         {
-            log_warn!(
+            log_info!(
                 "sub rejected: conn={} sub={}: {}",
                 id,
                 short(&sub_id, 16),

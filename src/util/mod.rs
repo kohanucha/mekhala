@@ -11,8 +11,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether `log_info!` and `log_debug!` print. Off unless `LOG_INFO` is set,
 /// so a flood of routine lines cannot use up the daily log quota that the
-/// warnings and errors also need. On in unit tests, so coverage runs the
-/// lines these macros wrap.
+/// warnings and errors also need. A frame the relay refuses is routine too:
+/// the client gets the reason, and it decides how many it sends. On in unit
+/// tests, so coverage runs the lines these macros wrap.
 static INFO_LOGS: AtomicBool = AtomicBool::new(cfg!(test));
 
 pub fn info_logs() -> bool {
