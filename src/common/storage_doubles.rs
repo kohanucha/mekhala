@@ -67,9 +67,9 @@ impl Storage for CountingStorage {
         self.put_sizes.borrow_mut().push(entries.len());
         self.inner.put_batch(entries).await
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError> {
         self.count_op();
-        self.inner.delete_batch(keys).await;
+        self.inner.delete_batch(keys).await
     }
     async fn list_page(
         &self,
@@ -112,8 +112,8 @@ impl Storage for PartialFailure {
         }
         self.inner.put_batch(entries).await
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError> {
+        self.inner.delete_batch(keys).await
     }
     async fn list_page(
         &self,
@@ -156,8 +156,8 @@ impl Storage for ListFailure {
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
         self.inner.put_batch(entries).await
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError> {
+        self.inner.delete_batch(keys).await
     }
     async fn list_page(
         &self,
@@ -201,8 +201,8 @@ impl Storage for InfoReads {
     ) -> Result<(), crate::nostr::error::StorageError> {
         self.inner.put_batch(entries).await
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError> {
+        self.inner.delete_batch(keys).await
     }
     async fn list_page(
         &self,
@@ -247,8 +247,8 @@ impl Storage for ReadFailure {
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError> {
         self.inner.put_batch(entries).await
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        self.inner.delete_batch(keys).await;
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError> {
+        self.inner.delete_batch(keys).await
     }
     async fn list_page(
         &self,

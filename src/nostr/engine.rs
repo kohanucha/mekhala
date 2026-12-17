@@ -4,7 +4,7 @@ use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
 use crate::util::{short, LOG_TEXT_BYTES};
-use crate::{log_debug, log_info};
+use crate::{log_debug, log_error, log_info};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -122,7 +122,7 @@ impl<S: Storage> NostrEngine<S> {
     }
 
     /// Routes a pre-verified event. Does NOT send `OK`: the caller answers with
-    /// it, or with the error when an info event could not be saved.
+    /// it, or with the error when an info event could not be saved or deleted.
     pub async fn route_verified_event(
         &mut self,
         event: Event,
@@ -139,7 +139,11 @@ impl<S: Storage> NostrEngine<S> {
                 }
             }
         } else if event.kind == 5 {
-            self.registry.info.apply_deletion(&event).await;
+            if let Err(e) = self.registry.info.apply_deletion(&event).await {
+                log_error!("info not deleted: pk={}: {}", short(&event.pubkey, 8), e);
+                let reason = "could not delete info event".to_string();
+                return Err(RelayError::Generic(reason));
+            }
         }
         Ok(self.route_event(event).await)
     }

@@ -57,6 +57,7 @@ pub fn test_limits() -> Limits {
 pub struct MockStorage {
     pub data: Arc<Mutex<HashMap<String, Value>>>,
     pub fail_put_batch: Cell<bool>,
+    pub fail_delete_batch: std::rc::Rc<Cell<bool>>,
 }
 
 impl MockStorage {
@@ -64,6 +65,7 @@ impl MockStorage {
         Self {
             data: Arc::new(Mutex::new(HashMap::new())),
             fail_put_batch: false.into(),
+            fail_delete_batch: std::rc::Rc::default(),
         }
     }
 
@@ -71,6 +73,7 @@ impl MockStorage {
         Self {
             data: Arc::new(Mutex::new(HashMap::new())),
             fail_put_batch: true.into(),
+            fail_delete_batch: std::rc::Rc::default(),
         }
     }
 }
@@ -135,15 +138,20 @@ impl Storage for MockStorage {
             .filter_map(|k| data.get(&k).cloned().map(|v| (k, v)))
             .collect())
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        // Durable Object storage refuses the whole call, and the caller only logs.
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), crate::nostr::StorageError> {
+        if self.fail_delete_batch.get() {
+            return Err(crate::nostr::StorageError::from("mock storage unavailable"));
+        }
         if keys.len() > crate::nostr::wallet_registry::MAX_STORAGE_BATCH {
-            return;
+            return Err(crate::nostr::StorageError::from(
+                "too many keys in one delete",
+            ));
         }
         let mut data = self.data.lock().unwrap();
         for k in keys {
             data.remove(&k);
         }
+        Ok(())
     }
     async fn list_page(
         &self,

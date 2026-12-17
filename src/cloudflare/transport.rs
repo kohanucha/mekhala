@@ -100,11 +100,12 @@ impl Storage for CloudflareStorage {
             .map_err(|e| crate::nostr::StorageError::from(e.to_string()))?;
         Ok(())
     }
-    async fn delete_batch(&self, keys: Vec<String>) {
-        let count = keys.len();
-        if let Err(e) = self.storage.delete_multiple(keys).await {
-            log_warn!("delete_batch: {} keys not deleted: {}", count, e);
-        }
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), crate::nostr::StorageError> {
+        self.storage
+            .delete_multiple(keys)
+            .await
+            .map_err(|e| crate::nostr::StorageError::from(e.to_string()))?;
+        Ok(())
     }
     async fn list_page(
         &self,

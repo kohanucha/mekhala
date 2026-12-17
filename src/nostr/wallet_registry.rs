@@ -1,6 +1,7 @@
 use crate::log_debug;
 use crate::log_error;
 use crate::log_info;
+use crate::log_warn;
 use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_DELIVERIES_PER_CONNECTION};
 use crate::nostr::wallet_info_cache::WalletInfoCache;
 use crate::nostr::{Event, Filter, Limits, StorageError};
@@ -38,9 +39,9 @@ pub trait Storage {
     /// Writes (or overwrites) all entries in one batch; `Err` carries the
     /// backend failure as a [`StorageError`].
     async fn put_batch(&self, entries: HashMap<String, Value>) -> Result<(), StorageError>;
-    /// Removes up to [`MAX_STORAGE_BATCH`] keys in one call; deletions are
-    /// best-effort (no error path).
-    async fn delete_batch(&self, keys: Vec<String>);
+    /// Removes up to [`MAX_STORAGE_BATCH`] keys in one call. A caller that can
+    /// go on without the deletion uses [`delete_all`].
+    async fn delete_batch(&self, keys: Vec<String>) -> Result<(), StorageError>;
     /// Up to `limit` entries whose key starts with `prefix`, in key order,
     /// beginning after `start_after` when given.
     ///
@@ -671,9 +672,7 @@ impl<S: Storage> WalletRegistry<S> {
         self.remove_conn_from_keys(&keys, id).await;
 
         log_debug!("deleted conn state: conn={}", id);
-        self.storage
-            .delete_batch(vec![format!("conn:{}", id)])
-            .await;
+        delete_all(&*self.storage, &[format!("conn:{id}")]).await;
         true
     }
 
@@ -769,9 +768,7 @@ impl<S: Storage> WalletRegistry<S> {
     /// `REQ` costs what it adds, not the size of the connection.
     async fn sync(&self, conn_id: u32, keys: &[String]) -> Result<(), StorageError> {
         let Some(state) = self.index.save(conn_id) else {
-            self.storage
-                .delete_batch(vec![format!("conn:{}", conn_id)])
-                .await;
+            delete_all(&*self.storage, &[format!("conn:{conn_id}")]).await;
             return Ok(());
         };
         // A failed read must not count as "no other connection": writing this
@@ -799,7 +796,7 @@ impl<S: Storage> WalletRegistry<S> {
                     log_error!("conn state restore failed: conn={}: {}", conn_id, e);
                 }
             }
-            None => self.storage.delete_batch(vec![key]).await,
+            None => delete_all(&*self.storage, &[key]).await,
         }
     }
 
@@ -878,12 +875,16 @@ impl<S: Storage> WalletRegistry<S> {
 }
 
 /// Deletes `keys` in calls of at most [`MAX_STORAGE_BATCH`], all started
-/// together.
+/// together. Best-effort: a failure is only logged.
 pub(super) async fn delete_all<S: Storage>(storage: &S, keys: &[String]) {
     let deletes = keys
         .chunks(MAX_STORAGE_BATCH)
         .map(|chunk| storage.delete_batch(chunk.to_vec()));
-    futures::future::join_all(deletes).await;
+    for result in futures::future::join_all(deletes).await {
+        if let Err(e) = result {
+            log_warn!("{} keys not all deleted: {}", keys.len(), e);
+        }
+    }
 }
 
 /// The stored form of a connection's subscriptions (`conn:<id>`).

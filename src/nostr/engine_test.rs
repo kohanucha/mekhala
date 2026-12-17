@@ -308,7 +308,12 @@ fn test_kind_5_deletion_with_e_tag() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.registry.info.apply_deletion(&deletion_event).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion_event)
+            .await
+            .unwrap();
 
         // Info should be gone
         assert!(!has_info(&mut engine, "alice").await);
@@ -343,7 +348,12 @@ fn test_kind_5_deletion_unauthorized() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.registry.info.apply_deletion(&deletion_event).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion_event)
+            .await
+            .unwrap();
 
         // Info should still be there (bob can't delete alice's info)
         assert!(has_info(&mut engine, "alice").await);
@@ -360,6 +370,7 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
         let storage = MockStorage {
             data: data.clone(),
             fail_put_batch: false.into(),
+            ..MockStorage::new()
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -381,7 +392,12 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation() {
             NostrEngine::new_with_storage(restarted_storage, test_limits(), test_now);
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(info.id.clone(), vec![])], "");
-        restarted.registry.info.apply_deletion(&deletion).await;
+        restarted
+            .registry
+            .info
+            .apply_deletion(&deletion)
+            .await
+            .unwrap();
 
         assert!(!has_info(&mut restarted, pk).await);
     });
@@ -397,6 +413,7 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
         let storage = MockStorage {
             data: data.clone(),
             fail_put_batch: false.into(),
+            ..MockStorage::new()
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -421,7 +438,12 @@ fn test_kind_5_deletion_with_e_tag_after_hibernation_unauthorized() {
             content: String::new(),
             sig: "sig".into(),
         };
-        restarted.registry.info.apply_deletion(&attacker).await;
+        restarted
+            .registry
+            .info
+            .apply_deletion(&attacker)
+            .await
+            .unwrap();
 
         assert!(has_info(&mut restarted, pk).await);
     });
@@ -437,6 +459,7 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
         let storage = MockStorage {
             data: data.clone(),
             fail_put_batch: false.into(),
+            ..MockStorage::new()
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -457,7 +480,12 @@ fn test_kind_5_deletion_by_old_e_tag_keeps_republished_info() {
         restarted.registry.info.cache(new).await;
 
         let deletion = signed_event(&sk, 5, vec![Tag::E(old.id, vec![])], "");
-        restarted.registry.info.apply_deletion(&deletion).await;
+        restarted
+            .registry
+            .info
+            .apply_deletion(&deletion)
+            .await
+            .unwrap();
 
         assert!(
             has_info(&mut restarted, pk).await,
@@ -493,7 +521,12 @@ fn test_kind_5_deletion_with_k_tag() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.registry.info.apply_deletion(&deletion_event).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion_event)
+            .await
+            .unwrap();
 
         assert!(!has_info(&mut engine, "alice").await);
     });
@@ -527,7 +560,12 @@ fn test_kind_5_deletion_older_than_the_info_keeps_it() {
                 content: String::new(),
                 sig: "sig2".into(),
             };
-            engine.registry.info.apply_deletion(&deletion_event).await;
+            engine
+                .registry
+                .info
+                .apply_deletion(&deletion_event)
+                .await
+                .unwrap();
 
             assert!(has_info(&mut engine, "alice").await);
         }
@@ -733,6 +771,7 @@ fn test_handle_req_returns_closed_on_storage_failure() {
         let storage = crate::common::test_helpers::MockStorage {
             data: Arc::new(Mutex::new(HashMap::new())),
             fail_put_batch: true.into(),
+            ..MockStorage::new()
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -772,6 +811,7 @@ fn test_handle_req_internal_returns_closed_on_storage_failure() {
         let storage = crate::common::test_helpers::MockStorage {
             data: Arc::new(Mutex::new(HashMap::new())),
             fail_put_batch: true.into(),
+            ..MockStorage::new()
         };
         let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
 
@@ -830,7 +870,12 @@ fn test_kind_5_deletion_no_tags() {
             content: "deleted".into(),
             sig: "sig2".into(),
         };
-        engine.registry.info.apply_deletion(&deletion_event).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion_event)
+            .await
+            .unwrap();
 
         assert!(!has_info(&mut engine, "alice").await);
     });
@@ -1214,7 +1259,12 @@ fn test_kind_5_deletion_with_unknown_e_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.registry.info.apply_deletion(&deletion).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion)
+            .await
+            .unwrap();
 
         assert!(has_info(&mut engine, "alice").await);
     });
@@ -1244,7 +1294,12 @@ fn test_kind_5_deletion_with_unrelated_k_tag() {
             content: String::new(),
             sig: "sig".into(),
         };
-        engine.registry.info.apply_deletion(&deletion).await;
+        engine
+            .registry
+            .info
+            .apply_deletion(&deletion)
+            .await
+            .unwrap();
 
         assert!(has_info(&mut engine, "alice").await);
     });
@@ -2317,6 +2372,85 @@ fn test_info_event_is_refused_while_the_cached_one_cannot_be_read() {
         fail_reads.set(false);
         let responses = engine.handle_frame(1, &frame).await;
         assert_eq!(ok_response(&responses), (true, String::new()));
+    });
+}
+
+/// A sender told `OK true` would not send the deletion again, and the relay
+/// would go on serving the event.
+#[test]
+fn test_deletion_that_storage_refuses_is_answered_with_an_error() {
+    futures::executor::block_on(async {
+        let pk = crate::common::test_helpers::TEST_WALLET_PK;
+        let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        for tag in [
+            Tag::E(info.id.clone(), vec![]),
+            Tag::Other("a".into(), vec![format!("13194:{pk}:").into()]),
+        ] {
+            let storage = MockStorage::new();
+            let fail_delete = std::rc::Rc::clone(&storage.fail_delete_batch);
+            let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+            engine.registry.info.cache(info.clone()).await;
+            let req = serde_json::json!(["REQ", "live", {"kinds": [5], "authors": [pk]}]);
+            engine.handle_frame(2, &req.to_string()).await;
+            let deletion = signed_event(&wallet_sk(), 5, vec![tag], "");
+            let frame = serde_json::json!(["EVENT", deletion]).to_string();
+
+            fail_delete.set(true);
+            let responses = engine.handle_frame(1, &frame).await;
+            let error = (false, "error: could not delete info event".to_string());
+            assert_eq!(ok_response(&responses), error);
+            assert_eq!(responses.len(), 1, "a refused event must not be routed");
+            assert!(has_info(&mut engine, pk).await);
+
+            fail_delete.set(false);
+            let responses = engine.handle_frame(1, &frame).await;
+            assert_eq!(ok_response(&responses), (true, String::new()));
+            assert_eq!(responses.len(), 2, "the deletion reaches its subscriber");
+            assert!(!has_info(&mut engine, pk).await);
+        }
+    });
+}
+
+/// After a wake the deletion has to read the event first; a failed read must
+/// not count as "nothing to delete".
+#[test]
+fn test_deletion_is_refused_while_the_info_event_cannot_be_read() {
+    futures::executor::block_on(async {
+        let pk = crate::common::test_helpers::TEST_WALLET_PK;
+        let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        let by_id = Tag::E(info.id.clone(), vec![]);
+        let by_address = Tag::Other("a".into(), vec![format!("13194:{pk}:").into()]);
+        for (prefix, tag) in [
+            ("infoid:", by_id.clone()),
+            ("info:", by_id),
+            ("info:", by_address),
+        ] {
+            let storage = MockStorage::new();
+            let data = storage.data.clone();
+            let mut asleep = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+            asleep.registry.info.cache(info.clone()).await;
+            let fail_reads = std::rc::Rc::new(std::cell::Cell::new(true));
+            let storage = crate::common::storage_doubles::ReadFailure {
+                inner: MockStorage {
+                    data,
+                    ..MockStorage::new()
+                },
+                fail_reads: std::rc::Rc::clone(&fail_reads),
+                prefix,
+            };
+            let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+            let deletion = signed_event(&wallet_sk(), 5, vec![tag], "");
+            let frame = serde_json::json!(["EVENT", deletion]).to_string();
+
+            let responses = engine.handle_frame(1, &frame).await;
+            let error = (false, "error: could not delete info event".to_string());
+            assert_eq!(ok_response(&responses), error, "{prefix}");
+
+            fail_reads.set(false);
+            let responses = engine.handle_frame(1, &frame).await;
+            assert_eq!(ok_response(&responses), (true, String::new()), "{prefix}");
+            assert!(engine.registry.info.get(pk).await.is_none(), "{prefix}");
+        }
     });
 }
 
