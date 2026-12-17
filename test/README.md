@@ -44,8 +44,10 @@ test/
   that still holds sockets, and has no custom domain or deployed secret, so
   only the live relay can show those work. It checks NIP-11, that the root
   path answers 404 when a secret is set, an `@getalby/sdk` `get_info` round
-  trip, and that a raw connection with a subscription still receives a
-  request after `SMOKE_IDLE_SECONDS` (default 30) of silence. It opens three
+  trip, that a raw connection with a subscription still receives a
+  request after `SMOKE_IDLE_SECONDS` (default 30) of silence, a deletion by
+  address, the cap on deliveries of one event, and the answer to a close. It
+  opens three
   connections from your IP and deletes the info event it published. The run
   over `run-all.js` against a remote host is not a substitute: it publishes
   many events and pushes on the limits.

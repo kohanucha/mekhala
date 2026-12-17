@@ -88,6 +88,61 @@ function infoEvent(walletSk) {
   );
 }
 
+/** One event reaches at most 10 subscriptions of a connection. */
+async function checkDeliveryCap(ws) {
+  const target = getPublicKey(generateSecretKey());
+  for (let i = 0; i < 11; i++) {
+    const subId = `smoke-cap-${i}`;
+    const eose = waitForEose(ws, subId, 10_000);
+    ws.send(JSON.stringify(["REQ", subId, { kinds: [23194], "#p": [target] }]));
+    await eose;
+  }
+
+  let delivered = 0;
+  const count = (data) => {
+    const [type, subId] = JSON.parse(data.toString());
+    if (type === "EVENT" && subId.startsWith("smoke-cap-")) delivered += 1;
+  };
+  ws.on("message", count);
+  const request = { kind: 23194, created_at: now(), tags: [["p", target]], content: "smoke" };
+  await publish(ws, finalizeEvent(request, generateSecretKey()));
+  // The relay answers in order, so this EOSE comes after every delivery.
+  await query(ws, "smoke-barrier", { kinds: [13194], authors: [target] });
+  ws.off("message", count);
+  check(delivered === 10, `one event reached ${delivered} of 11 subscriptions, expected 10`);
+  console.log("✅ One event reaches at most 10 subscriptions of a connection");
+}
+
+/** Deletes `info` by its address, next to an `e` tag that names another event. */
+async function checkDeletion(ws, info, walletSk) {
+  const isCached = async () => {
+    const left = await query(ws, "smoke-cleanup", { kinds: [13194], authors: [info.pubkey] });
+    return left.length > 0;
+  };
+  const remove = (tags) =>
+    publish(ws, finalizeEvent({ kind: 5, created_at: now(), tags, content: "" }, walletSk));
+
+  await remove([
+    ["e", "0".repeat(64)],
+    ["a", `13194:${info.pubkey}:`],
+  ]);
+  if (await isCached()) {
+    await remove([["e", info.id]]);
+    const after = (await isCached()) ? "and by its id" : "but not by its id";
+    throw new Error(`the smoke info event survived a deletion by its address ${after}`);
+  }
+  console.log("✅ The smoke test's info event was deleted by its address");
+}
+
+/** The relay must answer a close; without that the client waits and sees 1006. */
+async function checkClose(ws) {
+  const closed = new Promise((resolve) => ws.once("close", resolve));
+  ws.close(1000);
+  const code = await withTimeout(closed, 5_000, "the relay's answer to a close");
+  check(code === 1000, `the connection closed with ${code}, expected 1000`);
+  console.log("✅ The relay answers a close with 1000");
+}
+
 async function run() {
   console.log(`Smoke test against ${httpBase} (${secret ? "private" : "public"})\n`);
   await checkNip11();
@@ -159,12 +214,10 @@ async function run() {
     walletService.close();
   }
 
-  const deletion = finalizeEvent({ kind: 5, created_at: now(), tags: [["e", info.id]], content: "" }, walletSk);
-  await publish(observer, deletion);
-  const left = await query(observer, "smoke-cleanup", { kinds: [13194], authors: [walletPk] });
-  check(left.length === 0, `the smoke info event is still cached after its deletion (${left.length})`);
-  console.log("✅ The smoke test's info event was deleted");
-  observer.close();
+  // Before the other checks, so a failure there leaves nothing behind.
+  await checkDeletion(observer, info, walletSk);
+  await checkDeliveryCap(observer);
+  await checkClose(observer);
 }
 
 try {
