@@ -32,7 +32,7 @@ fn test_relay_error_display() {
     );
     assert_eq!(
         RelayError::LimitExceeded("max".into()).to_string(),
-        "rejected: max"
+        "invalid: max"
     );
 }
 
