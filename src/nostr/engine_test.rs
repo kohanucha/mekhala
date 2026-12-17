@@ -1526,7 +1526,10 @@ fn test_handle_req_rejects_filter_with_too_many_values() {
                 message: RelayMessage::Closed(sub_id, reason),
             } => {
                 assert_eq!(sub_id, "sub1");
-                assert_eq!(reason, "filter too large (max 10 values per field)");
+                assert_eq!(
+                    reason,
+                    "invalid: filter too large (max 10 values per field)"
+                );
             }
             other => panic!("expected CLOSED, got: {other:?}"),
         }
@@ -1565,7 +1568,7 @@ fn test_handle_req_rejects_oversized_sub_id() {
             } => {
                 assert_eq!(closed_sub_id, &sub_id);
                 assert!(
-                    reason.contains("subscription id too long"),
+                    reason.starts_with("invalid: subscription id too long"),
                     "unexpected reason: {reason}"
                 );
             }
@@ -1778,13 +1781,29 @@ fn test_req_over_the_filter_limit_is_closed_and_writes_nothing() {
         let responses = engine.handle_req(1, "big".into(), filters).await;
         assert_eq!(
             closed_reason(&responses),
-            Some(format!("too many filters (max {max})"))
+            Some(format!("invalid: too many filters (max {max})"))
         );
         assert!(data.lock().unwrap().is_empty());
 
         let filters = (0..max).map(|i| author_filter(&format!("w{i}"))).collect();
         let responses = engine.handle_req(1, "fits".into(), filters).await;
         assert_eq!(closed_reason(&responses), None);
+    });
+}
+
+#[test]
+fn test_req_with_a_too_broad_filter_is_closed() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        let filter = Filter {
+            kinds: Some(vec![23194]),
+            ..Default::default()
+        };
+        let responses = engine.handle_req(1, "s".into(), vec![filter]).await;
+        assert_eq!(
+            closed_reason(&responses).as_deref(),
+            Some("invalid: filter too broad")
+        );
     });
 }
 
@@ -1811,7 +1830,7 @@ fn test_req_with_a_non_hex_filter_value_is_closed_and_writes_nothing() {
                 let responses = engine.handle_req(1, "s".into(), vec![filter]).await;
                 let reason = closed_reason(&responses).unwrap_or_default();
                 assert!(
-                    reason.starts_with("invalid filter value"),
+                    reason.starts_with("invalid: filter values"),
                     "{field}={bad}: {reason}"
                 );
                 assert!(data.lock().unwrap().is_empty(), "{field}={bad}");
@@ -2049,7 +2068,7 @@ fn test_malformed_event_with_a_readable_id_gets_ok_false() {
                 message: RelayMessage::Ok(id, false, reason),
             }] => {
                 assert_eq!(id, "abc");
-                assert!(reason.starts_with("parse failed:"), "{reason}");
+                assert!(reason.starts_with("invalid: parse failed:"), "{reason}");
             }
             other => panic!("expected OK false, got {other:?}"),
         }

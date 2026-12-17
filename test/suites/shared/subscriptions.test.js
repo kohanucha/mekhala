@@ -237,14 +237,14 @@ export async function testRefusedReqShapes() {
     const filters = Array.from({ length: 11 }, () => ({ kinds: [23194], authors: [author] }));
     ws.send(JSON.stringify(["REQ", "too-many", ...filters]));
     const tooMany = await closedReason(ws, "too-many");
-    if (!tooMany.startsWith("too many filters")) {
+    if (!tooMany.startsWith("invalid: too many filters")) {
       throw new Error(`unexpected reason for 11 filters: ${tooMany}`);
     }
     console.log("✅ A REQ with 11 filters is closed.");
 
     ws.send(JSON.stringify(["REQ", "not-hex", { kinds: [23194], authors: ["alice"] }]));
     const notHex = await closedReason(ws, "not-hex");
-    if (!notHex.startsWith("invalid filter value")) {
+    if (!notHex.startsWith("invalid: filter values")) {
       throw new Error(`unexpected reason for a non-hex author: ${notHex}`);
     }
     console.log("✅ A REQ with a non-hex author is closed.");

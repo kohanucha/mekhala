@@ -335,7 +335,7 @@ export async function testMixedValidInvalidFilters() {
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString());
 
-      if (msg[0] === "CLOSED" && msg[1] === "mixed-sub" && msg[2]?.includes("filter too broad")) {
+      if (msg[0] === "CLOSED" && msg[1] === "mixed-sub" && msg[2] === "invalid: filter too broad") {
         mixedRejected = true;
         console.log("✅ Mixed valid/invalid REQ rejected entirely (filter too broad).");
 

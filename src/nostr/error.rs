@@ -3,7 +3,8 @@
 ///
 /// String payloads carry human-readable detail (e.g. offending values or
 /// upstream error text) that is forwarded as Nostr `OK`/`NOTICE` messages,
-/// so they are deliberately not machine-readable tags.
+/// so they are deliberately not machine-readable tags. The prefix is: NIP-01
+/// lists the ones a client may act on in `OK` and `CLOSED`.
 #[derive(Debug, PartialEq, Clone, thiserror::Error)]
 pub enum RelayError {
     /// Event kind is not on the relay's allow list.
@@ -28,7 +29,7 @@ pub enum RelayError {
     #[error("error: serialization failed: {0}")]
     SerializationError(String),
     /// The request exceeds a configured relay limit.
-    #[error("rejected: {0}")]
+    #[error("invalid: {0}")]
     LimitExceeded(String),
     /// Anything not covered by the specific variants.
     #[error("error: {0}")]

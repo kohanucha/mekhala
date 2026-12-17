@@ -72,7 +72,7 @@ impl<S: Storage> NostrEngine<S> {
                 log_info!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
                 let message = match PartialClientMessage::from_json(text) {
                     Some(PartialClientMessage::Event(id)) => {
-                        RelayMessage::Ok(id, false, format!("parse failed: {e}"))
+                        RelayMessage::Ok(id, false, format!("invalid: parse failed: {e}"))
                     }
                     None => RelayMessage::Notice(format!("parse failed: {e}")),
                 };
@@ -158,7 +158,7 @@ impl<S: Storage> NostrEngine<S> {
         if sub_id.len() > MAX_SUB_ID_LENGTH {
             let message = RelayMessage::Closed(
                 sub_id,
-                format!("subscription id too long (max {MAX_SUB_ID_LENGTH} bytes)"),
+                format!("invalid: subscription id too long (max {MAX_SUB_ID_LENGTH} bytes)"),
             );
             return vec![EngineResponse::send(id, message)];
         }
@@ -166,7 +166,10 @@ impl<S: Storage> NostrEngine<S> {
         if filters.len() > self.limits.max_filters_per_req {
             let message = RelayMessage::Closed(
                 sub_id,
-                format!("too many filters (max {})", self.limits.max_filters_per_req),
+                format!(
+                    "invalid: too many filters (max {})",
+                    self.limits.max_filters_per_req
+                ),
             );
             return vec![EngineResponse::send(id, message)];
         }
@@ -175,7 +178,7 @@ impl<S: Storage> NostrEngine<S> {
             let message = RelayMessage::Closed(
                 sub_id,
                 format!(
-                    "filter too large (max {} values per field)",
+                    "invalid: filter too large (max {} values per field)",
                     self.limits.max_filter_items
                 ),
             );
@@ -185,14 +188,14 @@ impl<S: Storage> NostrEngine<S> {
         if !filters.iter().all(Filter::has_hex_values) {
             let message = RelayMessage::Closed(
                 sub_id,
-                "invalid filter value: ids, authors, #p and #e take 64 lowercase hex characters"
+                "invalid: filter values of ids, authors, #p and #e take 64 lowercase hex characters"
                     .to_string(),
             );
             return vec![EngineResponse::send(id, message)];
         }
 
         if filters.iter().any(|f| !f.is_valid(&self.limits)) {
-            let message = RelayMessage::Closed(sub_id, "filter too broad".to_string());
+            let message = RelayMessage::Closed(sub_id, "invalid: filter too broad".to_string());
             return vec![EngineResponse::send(id, message)];
         }
 
