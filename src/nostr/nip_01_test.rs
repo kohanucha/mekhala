@@ -121,23 +121,21 @@ fn test_nip_11_info_structure() {
 }
 
 #[test]
-fn test_partial_client_message_event() {
+fn test_event_id_of_event() {
     let json = r#"["EVENT",{"id":"abc123"}]"#;
-    let msg = PartialClientMessage::from_json(json);
-    assert!(matches!(msg, Some(PartialClientMessage::Event(id)) if id == "abc123"));
+    assert_eq!(event_id_of(json).as_deref(), Some("abc123"));
 }
 
 #[test]
-fn test_partial_client_message_non_event() {
+fn test_event_id_of_non_event() {
     let json = r#"["REQ","sub1",{}]"#;
-    let msg = PartialClientMessage::from_json(json);
-    assert!(msg.is_none());
+    assert!(event_id_of(json).is_none());
 }
 
 #[test]
-fn test_partial_client_message_malformed() {
-    assert!(PartialClientMessage::from_json("not json").is_none());
-    assert!(PartialClientMessage::from_json(r#"["ONLY_ELEMENT"]"#).is_none());
+fn test_event_id_of_malformed() {
+    assert!(event_id_of("not json").is_none());
+    assert!(event_id_of(r#"["ONLY_ELEMENT"]"#).is_none());
 }
 
 #[test]
@@ -161,13 +159,13 @@ fn test_client_message_malformed_json() {
 }
 
 #[test]
-fn test_partial_client_message_non_string_type() {
-    assert!(PartialClientMessage::from_json(r#"[42,{"id":"abc"}]"#).is_none());
+fn test_event_id_of_non_string_type() {
+    assert!(event_id_of(r#"[42,{"id":"abc"}]"#).is_none());
 }
 
 #[test]
-fn test_partial_client_message_event_without_string_id() {
-    assert!(PartialClientMessage::from_json(r#"["EVENT",{"id":42}]"#).is_none());
+fn test_event_id_of_event_without_string_id() {
+    assert!(event_id_of(r#"["EVENT",{"id":42}]"#).is_none());
 }
 
 #[test]
@@ -204,18 +202,10 @@ fn test_client_message_below_variant_arity_is_unknown() {
 }
 
 #[test]
-fn test_partial_client_message_single_element_array() {
+fn test_event_id_of_single_element_array() {
     // One element cannot be a valid EVENT frame; it must be rejected instead
     // of indexing past the end of the array.
-    assert!(PartialClientMessage::from_json(r#"["EVENT"]"#).is_none());
-}
-
-#[test]
-fn test_partial_client_message_two_element_event() {
-    match PartialClientMessage::from_json(r#"["EVENT",{"id":"abc"}]"#) {
-        Some(PartialClientMessage::Event(id)) => assert_eq!(id, "abc"),
-        None => panic!("a two-element EVENT frame must parse"),
-    }
+    assert!(event_id_of(r#"["EVENT"]"#).is_none());
 }
 
 #[test]

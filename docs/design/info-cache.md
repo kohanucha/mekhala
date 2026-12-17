@@ -52,8 +52,8 @@ removes one, since that is the author's own request.
   the oldest `created_at` first, and takes the `infoid:` mapping with it.
 
   Because the publisher also controls how often that check runs, it may not
-  cost a listing per publish: `WalletRegistry` keeps an in-memory `info_count`
-  hint (every cached event) and `pinned_info_count` (pinned at the last
+  cost a listing per publish: `WalletInfoCache` keeps an in-memory `count`
+  hint (every cached event) and `pinned_count` (pinned at the last
   enumeration), and only an unknown hint (first publish after a wake) or a
   count past `max + pinned` triggers the enumeration. The hint is reseeded by
   every enumeration and moved by every write and delete. A hint that drifts

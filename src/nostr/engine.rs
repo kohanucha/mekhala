@@ -1,5 +1,5 @@
 use super::limits::MAX_SUB_ID_LENGTH;
-use super::nip_01::PartialClientMessage;
+use super::nip_01::event_id_of;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
@@ -70,10 +70,8 @@ impl<S: Storage> NostrEngine<S> {
             }
             Err(e) => {
                 log_info!("✗ parse failed: {}", short(&e, LOG_TEXT_BYTES));
-                let message = match PartialClientMessage::from_json(text) {
-                    Some(PartialClientMessage::Event(id)) => {
-                        RelayMessage::Ok(id, false, format!("invalid: parse failed: {e}"))
-                    }
+                let message = match event_id_of(text) {
+                    Some(id) => RelayMessage::Ok(id, false, format!("invalid: parse failed: {e}")),
                     None => RelayMessage::Notice(format!("parse failed: {e}")),
                 };
                 vec![EngineResponse::send(conn_id, message)]
@@ -194,7 +192,7 @@ impl<S: Storage> NostrEngine<S> {
             return vec![EngineResponse::send(id, message)];
         }
 
-        if filters.iter().any(|f| !f.is_valid(&self.limits)) {
+        if !filters.iter().all(Filter::is_valid) {
             let message = RelayMessage::Closed(sub_id, "invalid: filter too broad".to_string());
             return vec![EngineResponse::send(id, message)];
         }

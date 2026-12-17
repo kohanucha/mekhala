@@ -94,43 +94,17 @@ impl Filter {
     }
 
     /// Guard for incoming `REQ`s: rejects filters that would scan the whole
-    /// event space, or that carry more values than `limits` allows. Filters
-    /// with `#p`, `#e`, or `ids` only need allowed kinds; otherwise the filter
-    /// must carry allowed kinds *and* `authors`.
-    pub fn is_valid(&self, limits: &Limits) -> bool {
-        if self.exceeds_item_limit(limits) {
+    /// event space. Filters with `#p`, `#e`, or `ids` only need allowed kinds;
+    /// otherwise the filter must carry allowed kinds *and* `authors`.
+    pub fn is_valid(&self) -> bool {
+        let kinds = self.kinds.as_deref().unwrap_or_default();
+        if !kinds.iter().copied().all(is_allowed_kind) {
             return false;
         }
-
-        let has_specific_narrowing =
-            self.p_tags.is_some() || self.e_tags.is_some() || self.ids.is_some();
-
-        if has_specific_narrowing {
-            if let Some(kinds) = &self.kinds {
-                if !kinds.iter().copied().all(is_allowed_kind) {
-                    return false;
-                }
-            }
-        } else {
-            let kinds = match &self.kinds {
-                Some(k) if !k.is_empty() => k,
-                _ => return false,
-            };
-
-            if !kinds.iter().copied().all(is_allowed_kind) {
-                return false;
-            }
-
-            if self.ids.is_none()
-                && self.authors.is_none()
-                && self.p_tags.is_none()
-                && self.e_tags.is_none()
-            {
-                return false;
-            }
-        }
-
-        true
+        self.p_tags.is_some()
+            || self.e_tags.is_some()
+            || self.ids.is_some()
+            || (self.authors.is_some() && !kinds.is_empty())
     }
 
     /// Public keys this filter is scoped to: the `authors` plus `#p`

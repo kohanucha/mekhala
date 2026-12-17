@@ -675,7 +675,7 @@ fn test_internal_rpc_session_terminate_leaves_no_state() {
             "terminated session leaked persisted state: {keys:?}"
         );
         assert!(
-            !engine.registry.load(42).await.unwrap(),
+            !engine.registry.has_subscriptions(42).await,
             "terminated session must not restore"
         );
     });
@@ -708,7 +708,7 @@ fn test_close_prunes_internal_rpc_indexes() {
             keys.is_empty(),
             "CLOSE left persisted state behind: {keys:?}"
         );
-        assert!(!engine.registry.load(7).await.unwrap());
+        assert!(!engine.registry.has_subscriptions(7).await);
     });
 }
 
@@ -1164,7 +1164,7 @@ fn test_engine_subscribe_then_load() {
             .subscribe(9, "sub1".into(), filters)
             .await
             .unwrap();
-        assert!(engine.registry.load(9).await.unwrap());
+        assert!(engine.registry.has_subscriptions(9).await);
 
         let responses = route_verified(
             &mut engine,

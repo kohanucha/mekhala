@@ -19,29 +19,16 @@ struct PartialEvent {
     id: String,
 }
 
-/// Cheap pre-parse of an incoming message used to reject oversized or
-/// malformed payloads before paying for full validation. Currently only
-/// recognizes `EVENT` messages, exposing the event's `id`.
-pub enum PartialClientMessage {
-    Event(String), // Returns the ID if it looks like an event
-}
-
-impl PartialClientMessage {
-    /// Best-effort parse; `None` when the text is not a recognizable
-    /// NIP-01 `EVENT` array.
-    pub fn from_json(text: &str) -> Option<Self> {
-        let arr: Vec<&RawValue> = serde_json::from_str(text).ok()?;
-        if arr.len() < 2 {
-            return None;
-        }
-
-        let msg_type: String = serde_json::from_str(arr[0].get()).ok()?;
-        if msg_type == "EVENT" {
-            let event: PartialEvent = serde_json::from_str(arr[1].get()).ok()?;
-            return Some(Self::Event(event.id));
-        }
-        None
+/// The event id of an `EVENT` frame that did not parse, so its `OK false` can
+/// name the event; `None` when the text is no such frame or the id is unreadable.
+pub fn event_id_of(text: &str) -> Option<String> {
+    let arr: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+    let msg_type: String = serde_json::from_str(arr.first()?.get()).ok()?;
+    if msg_type != "EVENT" {
+        return None;
     }
+    let event: PartialEvent = serde_json::from_str(arr.get(1)?.get()).ok()?;
+    Some(event.id)
 }
 
 impl ClientMessage {

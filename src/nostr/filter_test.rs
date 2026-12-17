@@ -141,7 +141,7 @@ fn test_filter_matches_empty() {
 #[test]
 fn test_filter_is_valid_requires_narrowing() {
     let filter = Filter::default();
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn test_filter_is_valid_with_narrowing() {
         p_tags: Some(vec!["author1".into()]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn test_filter_is_valid_requires_kinds() {
         authors: Some(vec!["author1".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -170,14 +170,14 @@ fn test_filter_is_valid_rejects_non_nwc_kinds() {
         authors: Some(vec!["author1".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 
     let filter = Filter {
         kinds: Some(vec![13194, 1]),
         authors: Some(vec!["author1".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -188,10 +188,7 @@ fn test_filter_is_valid_accepts_nwc_kinds() {
             authors: Some(vec!["author1".into()]),
             ..Default::default()
         };
-        assert!(
-            filter.is_valid(&Limits::default()),
-            "kind {kind} should be valid"
-        );
+        assert!(filter.is_valid(), "kind {kind} should be valid");
     }
 }
 
@@ -202,7 +199,7 @@ fn test_filter_is_valid_accepts_kind_5() {
         authors: Some(vec!["author1".into()]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -211,7 +208,7 @@ fn test_filter_is_valid_with_p_tags_only() {
         p_tags: Some(vec!["pubkey1".into()]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -266,7 +263,7 @@ fn test_filter_is_valid_narrowing_with_non_nwc_kind() {
         p_tags: Some(vec!["pk1".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -276,7 +273,7 @@ fn test_filter_is_valid_narrowing_with_mixed_kinds() {
         p_tags: Some(vec!["pk1".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -285,7 +282,7 @@ fn test_filter_is_valid_no_authors_or_tags() {
         kinds: Some(vec![13194]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -295,7 +292,7 @@ fn test_filter_is_valid_empty_authors_valid_kinds() {
         authors: Some(vec![]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -321,7 +318,7 @@ fn test_filter_is_valid_with_e_tags_only() {
         e_tags: Some(vec!["event1".into()]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -330,7 +327,7 @@ fn test_filter_is_valid_with_ids_only() {
         ids: Some(vec!["id1".into()]),
         ..Default::default()
     };
-    assert!(filter.is_valid(&Limits::default()));
+    assert!(filter.is_valid());
 }
 
 #[test]
@@ -343,7 +340,7 @@ fn test_filter_is_valid_rejects_empty_kinds_without_narrowing() {
         authors: Some(vec!["a".into()]),
         ..Default::default()
     };
-    assert!(!filter.is_valid(&Limits::default()));
+    assert!(!filter.is_valid());
 }
 
 #[test]
@@ -359,7 +356,6 @@ fn test_filter_item_limit_boundary() {
         ..Default::default()
     };
     assert!(!filter.exceeds_item_limit(&limits));
-    assert!(filter.is_valid(&limits));
 
     let over = Filter {
         kinds: Some(vec![23194]),
@@ -371,7 +367,6 @@ fn test_filter_item_limit_boundary() {
         ..Default::default()
     };
     assert!(over.exceeds_item_limit(&limits));
-    assert!(!over.is_valid(&limits));
 }
 
 #[test]
@@ -414,7 +409,6 @@ fn test_filter_item_limit_applies_to_every_field() {
             filter.exceeds_item_limit(&limits),
             "field #{index} must respect the item limit"
         );
-        assert!(!filter.is_valid(&limits), "field #{index} must be rejected");
     }
 }
 
@@ -430,7 +424,6 @@ fn test_filter_item_limit_leaves_empty_fields_alone() {
         ..Default::default()
     };
     assert!(!filter.exceeds_item_limit(&limits));
-    assert!(filter.is_valid(&limits));
 
     let empty = Filter {
         ids: Some(Vec::new()),

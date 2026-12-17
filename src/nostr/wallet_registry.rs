@@ -58,18 +58,6 @@ pub trait Storage {
     ) -> Result<Vec<(String, Value)>, StorageError>;
 }
 
-/// Snapshot of one connection's state, produced by the internal index and
-/// persisted under the `conn:<id>` key.
-///
-/// The cached wallet info event is deliberately *not* part of this snapshot:
-/// `info:<pubkey>` is the single source of truth, so a hibernated connection
-/// waking up can never resurrect an info event that the wallet has since
-/// replaced or deleted.
-pub struct SavedState {
-    /// JSON to persist for this connection.
-    pub json: Value,
-}
-
 type SubKey = (String, Vec<Filter>);
 /// Names one distinct subscription in the routing indexes, so they hold a
 /// number per key instead of a copy of every filter of the `REQ`.
@@ -322,15 +310,14 @@ impl WalletIndex {
         Box::new(sub_to_conns.into_iter())
     }
 
-    fn save(&self, conn_id: u32) -> Option<SavedState> {
+    /// JSON to store under `conn:<id>`; `None` without subscriptions.
+    fn save(&self, conn_id: u32) -> Option<Value> {
         let subscriptions = self.get_subscriptions(conn_id);
         if subscriptions.is_empty() {
             return None;
         }
 
-        Some(SavedState {
-            json: conn_state(&subscriptions),
-        })
+        Some(conn_state(&subscriptions))
     }
 
     fn restore(&mut self, conn_id: u32, data: &Value) {
@@ -554,25 +541,23 @@ impl<S: Storage> WalletRegistry<S> {
     }
 
     /// Restores the connection's subscriptions from storage into the live
-    /// index; returns whether it has subscriptions afterwards. The cached
-    /// info event is read lazily from `info:<pubkey>`, never from the
-    /// connection snapshot.
+    /// index. The cached info event is read lazily from `info:<pubkey>`, never
+    /// from the connection snapshot.
     ///
     /// # Errors
     ///
     /// When `conn:<id>` could not be read; the connection may still have
     /// subscriptions.
-    pub async fn load(&mut self, conn_id: u32) -> Result<bool, StorageError> {
+    pub async fn load(&mut self, conn_id: u32) -> Result<(), StorageError> {
         if self.index.sub_count(conn_id) > 0 {
-            return Ok(true);
+            return Ok(());
         }
         let key = format!("conn:{conn_id}");
-        if let Some(data) = self.storage.get(&key).await? {
-            self.restore_conn(conn_id, &data);
-            return Ok(true);
+        match self.storage.get(&key).await? {
+            Some(data) => self.restore_conn(conn_id, &data),
+            None => log_debug!("load: conn={} not found in storage", conn_id),
         }
-        log_debug!("load: conn={} not found in storage", conn_id);
-        Ok(false)
+        Ok(())
     }
 
     /// Whether the connection holds at least one subscription right now,
@@ -792,7 +777,7 @@ impl<S: Storage> WalletRegistry<S> {
         // A failed read must not count as "no other connection": writing this
         // one alone would drop every other member of the key.
         let mut stored = self.get_all(keys).await?;
-        let mut entries = HashMap::from([(format!("conn:{conn_id}"), state.json)]);
+        let mut entries = HashMap::from([(format!("conn:{conn_id}"), state)]);
         for key in keys.iter().cloned() {
             let mut ids = parse_conn_ids(&stored.remove(&key).unwrap_or(Value::Null));
             if !ids.contains(&conn_id) {
@@ -809,7 +794,7 @@ impl<S: Storage> WalletRegistry<S> {
         let key = format!("conn:{conn_id}");
         match self.index.save(conn_id) {
             Some(state) => {
-                let entries = HashMap::from([(key, state.json)]);
+                let entries = HashMap::from([(key, state)]);
                 if let Err(e) = self.storage.put_batch(entries).await {
                     log_error!("conn state restore failed: conn={}: {}", conn_id, e);
                 }

@@ -47,14 +47,14 @@ pub fn is_open(ws: &WebSocket) -> bool {
     socket.ready_state() == worker::web_sys::WebSocket::OPEN
 }
 
-/// Connection caps for a new connection. A cap of `0` disables that check.
+/// Connection caps for a new connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionLimits {
-    /// Total accepted connections.
+    /// Total accepted connections; `0` refuses every one.
     pub total: usize,
-    /// Connections sharing one address tag.
+    /// Connections sharing one address tag; `0` disables the check.
     pub per_ip: usize,
-    /// Connections sharing one autonomous system.
+    /// Connections sharing one autonomous system; `0` disables the check.
     pub per_asn: usize,
 }
 

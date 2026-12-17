@@ -27,9 +27,8 @@ connects to the relay as an ordinary NWC client.
 - **Attachment**: what rides on a hibernatable WebSocket: connection id,
   ip-tag (a hash of the address), ASN and last-seen time. Subscriptions are not
   in it; they are in storage.
-- **SavedState**: a connection's subscriptions serialized for `conn:<id>`, plus
-  the routing keys its filters reference: pubkeys (`authors`, `#p`), event ids
-  (`ids`) and `#e` tags.
+- **Connection state**: a connection's subscriptions as JSON, stored under
+  `conn:<id>`.
 - **Routing index family**: a persisted key space that maps an event attribute
   to the connections interested in it: `pk:` (`authors`, `#p`), `eid:` (`ids`)
   and `etag:` (`#e`). `sync()` adds memberships; `subscribe` (on replace),
@@ -95,7 +94,7 @@ The deep module that owns relay state:
 
 1. **Persistence** through the `Storage` trait: `get`, `put_batch` (at most
    128 entries per call; `put_all` splits larger writes), `delete_batch` and
-   `list_page`. It saves `SavedState` on every subscribe and restores it when an
+   `list_page`. It saves the connection state on every subscribe and restores it when an
    event targets a hibernated connection.
 2. **Indexing** (`WalletIndex`): pure in-memory maps from pubkey, event id and
    `#e` tag to subscriptions, rebuilt from storage on demand.
@@ -110,7 +109,7 @@ NIP-09 deletion. The registry only tells it that a `REQ` may have added a pin.
    it was hibernating; the frame is charged against the connection's budget.
 2. `NostrEngine` parses it as an `EVENT`, `REQ` or `CLOSE`.
 3. A `REQ` subscribes through `WalletRegistry`, which updates `WalletIndex`
-   and saves the `SavedState`; a failed save rolls the index back and answers
+   and saves the connection state; a failed save rolls the index back and answers
    `CLOSED`.
 4. An `EVENT` is validated and answered with `OK`; `WalletRegistry` then looks
    up its routing keys, restores any hibernated subscriber from storage, and

@@ -368,7 +368,7 @@ fn test_unsubscribe_prunes_persisted_routing_indexes() {
             keys.is_empty(),
             "unsubscribe left persisted state behind: {keys:?}"
         );
-        assert!(!registry.load(1).await.unwrap());
+        assert!(!registry.has_subscriptions(1).await);
         assert_eq!(woken_by(&mut registry, "app-pk").await, Vec::<u32>::new());
     });
 }
@@ -852,7 +852,7 @@ fn test_on_terminate_handles_numeric_pk_index() {
             .insert("pk:pk".into(), serde_json::json!(42));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(42).await.unwrap());
+        assert!(registry.has_subscriptions(42).await);
         registry.on_terminate(42).await;
 
         assert!(!data.lock().unwrap().contains_key("pk:pk"));
@@ -871,7 +871,7 @@ fn test_on_terminate_rewrites_shared_pk_index() {
             .insert("pk:pk".into(), serde_json::json!([1, 2]));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(2).await.unwrap());
+        assert!(registry.has_subscriptions(2).await);
         registry.on_terminate(2).await;
 
         assert_eq!(data.lock().unwrap()["pk:pk"], serde_json::json!([1]));
@@ -888,7 +888,7 @@ fn test_on_terminate_ignores_missing_pk_index() {
         data.lock().unwrap().remove("pk:ghost");
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(3).await.unwrap());
+        assert!(registry.has_subscriptions(3).await);
         registry.on_terminate(3).await;
 
         assert!(!data.lock().unwrap().contains_key("conn:3"));
@@ -966,7 +966,7 @@ fn test_on_terminate_keeps_numeric_pk_index_for_other_connections() {
             .insert("pk:pk".into(), serde_json::json!(99));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.load(42).await.unwrap());
+        assert!(registry.has_subscriptions(42).await);
         registry.on_terminate(42).await;
 
         assert_eq!(
@@ -2309,7 +2309,7 @@ fn test_load_of_a_live_connection_reads_nothing() {
             .unwrap();
         registry.storage.reset_ops();
 
-        assert!(registry.load(1).await.unwrap());
+        assert!(registry.has_subscriptions(1).await);
         assert_eq!(registry.storage.ops.get(), 0);
     });
 }

@@ -37,16 +37,6 @@ fn test_relay_error_display() {
 }
 
 #[test]
-fn test_relay_error_from_serde() {
-    let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
-    let relay_err: RelayError = json_err.into();
-    match relay_err {
-        RelayError::SerializationError(msg) => assert!(msg.contains("EOF")),
-        _ => panic!("Expected SerializationError"),
-    }
-}
-
-#[test]
 fn test_relay_error_from_hex() {
     let hex_err = hex::decode("invalid").unwrap_err();
     let relay_err: RelayError = hex_err.into();
