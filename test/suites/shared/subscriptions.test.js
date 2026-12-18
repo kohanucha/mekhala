@@ -249,6 +249,13 @@ export async function testRefusedReqShapes() {
     }
     console.log("✅ A REQ with a non-hex author is closed.");
 
+    ws.send(JSON.stringify(["REQ", "tagged", { kinds: [23194], authors: [author], "#t": ["x"] }]));
+    const tagged = await closedReason(ws, "tagged");
+    if (tagged !== "unsupported: filter field #t") {
+      throw new Error(`unexpected reason for a #t filter: ${tagged}`);
+    }
+    console.log("✅ A REQ with a field the relay does not apply is closed.");
+
     // Storage holds JavaScript numbers. Sent as text so the value reaches the
     // relay exactly; it used to be dropped from the save while the client got
     // EOSE, and the subscription vanished after hibernation.

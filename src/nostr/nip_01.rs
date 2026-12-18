@@ -12,6 +12,28 @@ pub enum ClientMessage {
     Req(String, Vec<Filter>),
     /// `["CLOSE", sub_id]` — end a subscription.
     Close(String),
+    /// A `REQ` whose subscription id parses but whose filters do not, with the
+    /// reason to send in `CLOSED`.
+    BadReq(String, String),
+}
+
+/// Filter fields the relay applies. Any other would be ignored, so the client
+/// would get events it did not ask for.
+const FILTER_FIELDS: [&str; 8] = [
+    "ids", "authors", "kinds", "#p", "#e", "since", "until", "limit",
+];
+
+fn parse_filter(raw: &RawValue) -> Result<Filter, String> {
+    let parse_failed = |e: serde_json::Error| format!("invalid: parse failed: {e}");
+    let fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw.get()).map_err(parse_failed)?;
+    if let Some(field) = fields.keys().find(|f| !FILTER_FIELDS.contains(&f.as_str())) {
+        return Err(format!(
+            "unsupported: filter field {}",
+            crate::util::short(field, 32)
+        ));
+    }
+    serde_json::from_value(serde_json::Value::Object(fields)).map_err(parse_failed)
 }
 
 #[derive(Deserialize)]
@@ -52,16 +74,16 @@ impl ClientMessage {
                 let event: Event = serde_json::from_str(arr[1].get()).map_err(|e| e.to_string())?;
                 Ok(Self::Event(event))
             }
-            "REQ" if arr.len() >= 3 => {
+            "REQ" if arr.len() >= 2 => {
                 let sub_id: String =
                     serde_json::from_str(arr[1].get()).map_err(|e| e.to_string())?;
-                let mut filters = Vec::new();
-                for value in &arr[2..] {
-                    let filter: Filter =
-                        serde_json::from_str(value.get()).map_err(|e| e.to_string())?;
-                    filters.push(filter);
+                if arr.len() == 2 {
+                    return Ok(Self::BadReq(sub_id, "invalid: REQ needs a filter".into()));
                 }
-                Ok(Self::Req(sub_id, filters))
+                match arr[2..].iter().map(|raw| parse_filter(raw)).collect() {
+                    Ok(filters) => Ok(Self::Req(sub_id, filters)),
+                    Err(reason) => Ok(Self::BadReq(sub_id, reason)),
+                }
             }
             "CLOSE" if arr.len() >= 2 => {
                 let sub_id: String =
