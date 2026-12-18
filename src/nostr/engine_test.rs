@@ -19,6 +19,7 @@ async fn handle_typed(
             serde_json::Value::Array(frame)
         }
         ClientMessage::Close(sub_id) => serde_json::json!(["CLOSE", sub_id]),
+        ClientMessage::BadReq(..) => panic!("a refused REQ has no frame of its own"),
     };
     engine.handle_frame(id, &frame.to_string()).await
 }
@@ -2105,6 +2106,39 @@ fn test_frame_of_unknown_type_gets_a_notice() {
             notice_of(&responses).is_some_and(|text| text.starts_with("parse failed:")),
             "{responses:?}"
         );
+    });
+}
+
+/// A `REQ` the relay refuses names its subscription, so the client knows which
+/// one failed, and stores nothing.
+#[test]
+fn test_refused_req_frame_gets_closed() {
+    futures::executor::block_on(async {
+        let storage = MockStorage::new();
+        let data = storage.data.clone();
+        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+        let pk = hex_key("wallet");
+        let frames = [
+            (
+                format!(r##"["REQ","t",{{"kinds":[23194],"#p":["{pk}"],"#t":["x"]}}]"##),
+                "unsupported: filter field #t",
+            ),
+            (
+                r#"["REQ","bad",{"kinds":"x"}]"#.to_string(),
+                "invalid: parse failed: ",
+            ),
+        ];
+        for (frame, reason) in frames {
+            let responses = engine.handle_frame(1, &frame).await;
+            match responses.as_slice() {
+                [EngineResponse {
+                    recipient_id: 1,
+                    message: RelayMessage::Closed(_, got),
+                }] => assert!(got.starts_with(reason), "{frame}: {got}"),
+                other => panic!("{frame}: expected CLOSED, got {other:?}"),
+            }
+        }
+        assert!(data.lock().unwrap().is_empty());
     });
 }
 
