@@ -50,8 +50,10 @@ impl<S: Storage> NostrEngine<S> {
 
     /// Handles one NIP-01 text frame from `conn_id`: an `EVENT` is checked and
     /// answered with `OK` before anything it causes, a `REQ` subscribes, a
-    /// `CLOSE` unsubscribes. A frame that does not parse gets `OK false` when
-    /// its event id can be read, and a `NOTICE` otherwise.
+    /// `CLOSE` unsubscribes. A `REQ` whose filters do not parse, or use a field
+    /// the relay does not apply, gets `CLOSED`. Any other frame that does not
+    /// parse gets `OK false` when its event id can be read, and a `NOTICE`
+    /// otherwise.
     pub async fn handle_frame(&mut self, conn_id: u32, text: &str) -> Vec<EngineResponse> {
         match ClientMessage::from_json(text) {
             Ok(ClientMessage::Event(event)) => self.handle_event(conn_id, event).await,
@@ -63,6 +65,11 @@ impl<S: Storage> NostrEngine<S> {
                     filters.len()
                 );
                 self.handle_req(conn_id, sub_id, filters).await
+            }
+            Ok(ClientMessage::BadReq(sub_id, reason)) => {
+                log_info!("✗ REQ refused: {}", short(&reason, LOG_TEXT_BYTES));
+                let message = RelayMessage::Closed(sub_id, reason);
+                vec![EngineResponse::send(conn_id, message)]
             }
             Ok(ClientMessage::Close(sub_id)) => {
                 log_info!("← conn={} RECV CLOSE sub={}", conn_id, short(&sub_id, 16));

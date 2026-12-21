@@ -183,9 +183,55 @@ fn test_client_message_req_non_string_sub_id() {
     assert!(ClientMessage::from_json(r#"["REQ",42,{}]"#).is_err());
 }
 
+fn refused_req(json: &str) -> (String, String) {
+    match ClientMessage::from_json(json) {
+        Ok(ClientMessage::BadReq(sub_id, reason)) => (sub_id, reason),
+        other => panic!("{json}: expected BadReq, got {other:?}"),
+    }
+}
+
 #[test]
 fn test_client_message_req_invalid_filter() {
-    assert!(ClientMessage::from_json(r#"["REQ","sub1",[]]"#).is_err());
+    for json in [
+        r#"["REQ","sub1",[]]"#,
+        r#"["REQ","sub1",{"kinds":["x"],"authors":[]}]"#,
+        r#"["REQ","sub1",{"authors":["a"]},7]"#,
+    ] {
+        let (sub_id, reason) = refused_req(json);
+        assert_eq!(sub_id, "sub1");
+        assert!(
+            reason.starts_with("invalid: parse failed: "),
+            "{json}: {reason}"
+        );
+    }
+}
+
+/// A field the relay would ignore widens the match without the client knowing.
+#[test]
+fn test_client_message_req_with_an_unsupported_field() {
+    for field in ["#t", "#d", "search"] {
+        let json = format!(r#"["REQ","sub1",{{"kinds":[23194],"{field}":["x"]}}]"#);
+        let reason = format!("unsupported: filter field {field}");
+        assert_eq!(refused_req(&json), ("sub1".to_string(), reason));
+    }
+}
+
+#[test]
+fn test_client_message_req_takes_every_supported_field() {
+    let json = r##"["REQ","s",{"ids":[],"authors":[],"kinds":[],"#p":[],"#e":[],"since":1,"until":2,"limit":3}]"##;
+    assert!(matches!(
+        ClientMessage::from_json(json),
+        Ok(ClientMessage::Req(_, _))
+    ));
+}
+
+#[test]
+fn test_client_message_req_without_a_filter() {
+    let reason = "invalid: REQ needs a filter".to_string();
+    assert_eq!(
+        refused_req(r#"["REQ","sub1"]"#),
+        ("sub1".to_string(), reason)
+    );
 }
 
 #[test]
@@ -195,7 +241,7 @@ fn test_client_message_close_non_string_sub_id() {
 
 #[test]
 fn test_client_message_below_variant_arity_is_unknown() {
-    for json in [r#"["EVENT"]"#, r#"["REQ","sub1"]"#, r#"["CLOSE"]"#] {
+    for json in [r#"["EVENT"]"#, r#"["REQ"]"#, r#"["CLOSE"]"#] {
         let err = ClientMessage::from_json(json).expect_err("short message must be rejected");
         assert!(err.contains("unknown message type"), "{json}: {err}");
     }
