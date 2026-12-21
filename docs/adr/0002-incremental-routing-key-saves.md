@@ -15,9 +15,10 @@ connection. Removing memberships was already incremental
 A save writes `conn:<id>` plus the routing keys of the change only:
 
 - `subscribe` adds the connection to every key the new subscription's filters
-  reference, including keys it already belonged to. Writing all of them,
-  rather than only the keys the connection did not reference before, lets a
-  repeated `REQ` restore a membership that was lost.
+  reference, including keys it already belonged to. All of them are read, and
+  the ones whose stored list lacks the connection are written. Checking the
+  list, not what the connection referenced before, lets a repeated `REQ`
+  restore a membership that was lost, and costs no write when none was.
 - `unsubscribe` writes `conn:<id>` only; `leave_dropped_keys` removes the keys
   no remaining subscription references.
 

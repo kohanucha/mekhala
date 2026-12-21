@@ -1,4 +1,4 @@
-// Bounds on the cached wallet-info family (`info:`, `infoid:`).
+// Bounds on the cached wallet-info family (`info:`).
 //
 // Rust unit tests cover the eviction and expiry logic against `MockStorage`.
 // These two scenarios exercise the piece those cannot: `Storage::list_page`

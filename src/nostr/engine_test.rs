@@ -2454,11 +2454,7 @@ fn test_deletion_is_refused_while_the_info_event_cannot_be_read() {
         let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
         let by_id = Tag::E(info.id.clone(), vec![]);
         let by_address = Tag::Other("a".into(), vec![format!("13194:{pk}:").into()]);
-        for (prefix, tag) in [
-            ("infoid:", by_id.clone()),
-            ("info:", by_id),
-            ("info:", by_address),
-        ] {
+        for tag in [by_id, by_address] {
             let storage = MockStorage::new();
             let data = storage.data.clone();
             let mut asleep = NostrEngine::new_with_storage(storage, test_limits(), test_now);
@@ -2470,7 +2466,7 @@ fn test_deletion_is_refused_while_the_info_event_cannot_be_read() {
                     ..MockStorage::new()
                 },
                 fail_reads: std::rc::Rc::clone(&fail_reads),
-                prefix,
+                prefix: "info:",
             };
             let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
             let deletion = signed_event(&wallet_sk(), 5, vec![tag], "");
@@ -2478,12 +2474,12 @@ fn test_deletion_is_refused_while_the_info_event_cannot_be_read() {
 
             let responses = engine.handle_frame(1, &frame).await;
             let error = (false, "error: could not delete info event".to_string());
-            assert_eq!(ok_response(&responses), error, "{prefix}");
+            assert_eq!(ok_response(&responses), error);
 
             fail_reads.set(false);
             let responses = engine.handle_frame(1, &frame).await;
-            assert_eq!(ok_response(&responses), (true, String::new()), "{prefix}");
-            assert!(engine.registry.info.get(pk).await.is_none(), "{prefix}");
+            assert_eq!(ok_response(&responses), (true, String::new()));
+            assert!(engine.registry.info.get(pk).await.is_none());
         }
     });
 }

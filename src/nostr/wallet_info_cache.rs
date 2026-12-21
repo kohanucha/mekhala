@@ -59,7 +59,7 @@ struct CachedInfo {
 }
 
 /// The wallet info events the relay keeps: at most one per author, stored
-/// under `info:<author>`, with `infoid:<event id>` naming the author.
+/// under `info:<author>`.
 ///
 /// An event is *pinned* while a stored subscription waits on its author
 /// (ADR 0003). Pins come from `conn:<id>`, so the only thing the rest of the
@@ -71,8 +71,6 @@ pub struct WalletInfoCache<S: Storage> {
     clock: fn() -> u64,
     /// Events read or written since the object woke, by author.
     events: HashMap<String, Event>,
-    /// The author of each event in `events`, by event id.
-    author_by_id: HashMap<String, String>,
     /// How many info events the cache holds, as of the last enumeration.
     /// `None` means "unknown": the next publish enumerates before trusting it.
     ///
@@ -95,7 +93,6 @@ impl<S: Storage> WalletInfoCache<S> {
             limits,
             clock,
             events: HashMap::new(),
-            author_by_id: HashMap::new(),
             count: None,
             pinned_count: 0,
             pinned_authors: None,
@@ -129,24 +126,18 @@ impl<S: Storage> WalletInfoCache<S> {
         // Next to `e` tags, `k` only says which kinds the ids have.
         let named_without_id = event_ids.is_empty()
             && (kinds.contains(&13194) || (kinds.is_empty() && addresses.is_empty()));
-        if named_by_address || named_without_id {
-            // NIP-09: only versions up to the deletion's `created_at`, so a
-            // replayed old deletion cannot remove a later info event.
-            let cached = self.load(author).await?;
-            if cached.is_some_and(|info| info.created_at <= deletion.created_at) {
-                self.delete(author).await?;
-                log_info!("info deleted for author: pk={}", short(author, 8));
-            }
-        }
-
-        for event_id in event_ids {
-            if self.delete_by_id(event_id, author).await? {
-                log_info!(
-                    "info deleted by e-tag: pk={} event_id={}",
-                    short(author, 8),
-                    short(event_id, 8)
-                );
-            }
+        // An author has one info event, so it is the only one an id can name.
+        let Some(cached) = self.load(author).await? else {
+            return Ok(());
+        };
+        let named_by_id = event_ids.contains(&cached.id.as_str());
+        // NIP-09: without the id, only versions up to the deletion's
+        // `created_at`, so a replayed old deletion cannot remove a later one.
+        let named_by_kind =
+            (named_by_address || named_without_id) && cached.created_at <= deletion.created_at;
+        if named_by_id || named_by_kind {
+            self.delete(author).await?;
+            log_info!("info deleted for author: pk={}", short(author, 8));
         }
         Ok(())
     }
@@ -165,23 +156,16 @@ impl<S: Storage> WalletInfoCache<S> {
 
     /// Keeps `event` in memory in place of its author's previous one.
     fn remember(&mut self, event: Event) {
-        self.forget(&event.pubkey);
-        self.author_by_id
-            .insert(event.id.clone(), event.pubkey.clone());
         self.events.insert(event.pubkey.clone(), event);
     }
 
     /// Drops the event of `pubkey` from memory and returns it.
     fn forget(&mut self, pubkey: &str) -> Option<Event> {
-        let event = self.events.remove(pubkey)?;
-        self.author_by_id.remove(&event.id);
-        Some(event)
+        self.events.remove(pubkey)
     }
 
     /// Caches a wallet-service info event in memory and in storage:
-    /// `info:<author>` holds the event itself and `infoid:<event id>` maps the
-    /// event back to its author, so kind `5` deletion by `e` tag still works
-    /// after hibernation.
+    /// `info:<author>` holds the event itself.
     ///
     /// `p` tags on the event are stored as part of it but indexed by nothing:
     /// they name the app the wallet is announcing itself to, and the relay
@@ -192,9 +176,7 @@ impl<S: Storage> WalletInfoCache<S> {
     pub async fn cache(&mut self, event: Event) -> CacheOutcome {
         log_debug!("persist info: pk={}", short(&event.pubkey, 8));
 
-        // The author has at most one info event. A republish must drop the
-        // previous event's reverse mapping; after hibernation only storage
-        // knows the previous event.
+        // After hibernation only storage knows the author's previous event.
         let previous = match self.events.get(&event.pubkey).cloned() {
             Some(previous) => Some(previous),
             None => match self.read_event(&format!("info:{}", event.pubkey)).await {
@@ -221,12 +203,8 @@ impl<S: Storage> WalletInfoCache<S> {
         if !value.is_null() {
             entries.insert(format!("info:{}", event.pubkey), value);
         }
-        entries.insert(
-            format!("infoid:{}", event.id),
-            serde_json::json!(event.pubkey.clone()),
-        );
-        // Memory and the old `infoid:` change only once storage holds the new
-        // event, so a failed write leaves the previous event whole.
+        // Memory changes only once storage holds the new event, so a failed
+        // write leaves the previous one in place.
         if let Err(e) = self.storage.put_batch(entries).await {
             log_error!(
                 "info cache write failed: pk={}: {}",
@@ -234,9 +212,6 @@ impl<S: Storage> WalletInfoCache<S> {
                 e
             );
             return CacheOutcome::Failed;
-        }
-        if let Some(previous) = &previous {
-            delete_all(&*self.storage, &[format!("infoid:{}", previous.id)]).await;
         }
 
         // A republish replaces this author's entry; only a first publish adds
@@ -459,19 +434,16 @@ impl<S: Storage> WalletInfoCache<S> {
         }
     }
 
-    /// Removes the given info events from memory and storage, together with
-    /// their `infoid:` reverse mappings.
+    /// Removes the given info events from memory and storage.
     async fn prune(&mut self, events: Vec<InfoSummary>) {
         if events.is_empty() {
             return;
         }
 
-        let mut keys = Vec::with_capacity(events.len().saturating_mul(2));
-        for event in &events {
-            keys.push(format!("info:{}", event.pubkey));
-            keys.push(format!("infoid:{}", event.id));
-        }
-
+        let keys: Vec<String> = events
+            .iter()
+            .map(|event| format!("info:{}", event.pubkey))
+            .collect();
         delete_all(&*self.storage, &keys).await;
         self.take_from_count(events.len());
         for event in &events {
@@ -532,13 +504,11 @@ impl<S: Storage> WalletInfoCache<S> {
     }
 
     /// Removes the cached info event authored by `pubkey` from storage and
-    /// memory, together with the event's `infoid:` reverse mapping. On `Err`
-    /// the event is still cached.
+    /// memory. On `Err` the event is still cached.
     async fn delete(&mut self, pubkey: &str) -> Result<(), StorageError> {
-        let event = self.load(pubkey).await?;
-        let mut keys = vec![format!("info:{pubkey}")];
-        keys.extend(event.iter().map(|event| format!("infoid:{}", event.id)));
-        self.storage.delete_batch(keys).await?;
+        self.storage
+            .delete_batch(vec![format!("info:{pubkey}")])
+            .await?;
 
         if self.forget(pubkey).is_some() {
             self.take_from_count(1);
@@ -549,43 +519,6 @@ impl<S: Storage> WalletInfoCache<S> {
             }
         }
         Ok(())
-    }
-
-    /// Maps an info event's ID back to the wallet service's public key.
-    /// Reads the in-memory events first and falls back to the persisted
-    /// `infoid:` key, so the lookup works after hibernation.
-    async fn author_of(&self, event_id: &str) -> Result<Option<String>, StorageError> {
-        if let Some(pubkey) = self.author_by_id.get(event_id).cloned() {
-            return Ok(Some(pubkey));
-        }
-        let value = self.storage.get(&format!("infoid:{event_id}")).await?;
-        Ok(value.and_then(|value| value.as_str().map(str::to_string)))
-    }
-
-    /// Handles a kind `5` deletion that references an info event by id: the
-    /// event is deleted only when `author` signed the deletion and the id is
-    /// still the author's current info event. A superseded id (the author
-    /// republished since) is ignored so an old reference cannot delete the
-    /// newer event. Returns whether something was deleted.
-    async fn delete_by_id(&mut self, event_id: &str, author: &str) -> Result<bool, StorageError> {
-        let Some(info_pk) = self.author_of(event_id).await? else {
-            return Ok(false);
-        };
-        if info_pk != author {
-            log_debug!("info delete by e-tag denied: author mismatch");
-            return Ok(false);
-        }
-        match self.load(&info_pk).await? {
-            Some(event) if event.id == event_id => {
-                self.delete(&info_pk).await?;
-                Ok(true)
-            }
-            Some(_) => {
-                log_debug!("info delete by e-tag ignored: superseded event id");
-                Ok(false)
-            }
-            None => Ok(false),
-        }
     }
 }
 

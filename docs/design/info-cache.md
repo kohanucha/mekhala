@@ -3,8 +3,10 @@
 How `kind` 13194 wallet info events are cached, bounded and replaced.
 
 `kind` 13194 events are cached so a hibernated or freshly connected client can
-still answer a wallet-discovery `REQ`. Each cached event occupies exactly two
-keys, `info:<author>` (the event) and `infoid:<event id>` (reverse mapping).
+still answer a wallet-discovery `REQ`. Each cached event occupies one
+key, `info:<author>`. An author has one info event, so a deletion by `e` tag
+reads that key and compares the id. Earlier versions also wrote
+`infoid:<event id>`; nothing reads or removes the keys they left.
 
 Each event is limited to `MAX_INFO_EVENT_BYTES` (4 KiB of stored JSON,
 `src/nostr/limits.rs`); a larger one gets `OK false` before its signature is
@@ -49,7 +51,7 @@ removes one, since that is the author's own request.
   on publish (`WalletInfoCache::cache`) because the publisher decides how many keys exist;
   one publish over the cap trims the unpinned events back to 90% of it, so a
   burst pays for one enumeration rather than one per publish. Eviction drops
-  the oldest `created_at` first, and takes the `infoid:` mapping with it.
+  the oldest `created_at` first.
 
   Because the publisher also controls how often that check runs, it may not
   cost a listing per publish: `WalletInfoCache` keeps an in-memory `count`
@@ -132,8 +134,7 @@ Pinning costs whoever wants it a subscription slot, which the connection caps
 and `SUB_MAX_PER_CONN` already bound. See ADR 0003.
 
 `cache` writes the new event before it touches anything else: when the
-write fails, memory, the hint and the previous event's `infoid:` mapping stay
-as they were. When the cached event cannot be read, nothing is written: the
+write fails, memory and the hint stay as they were. When the cached event cannot be read, nothing is written: the
 replaceable rule needs it, and without it a replayed older event would win.
 Either way the wallet gets `OK false` (`error: could not save info event`), so
 it knows to send the event again, and the event is not routed.
@@ -150,7 +151,7 @@ nothing and just EOSEs, and `Filter::matches` still requires a real `p` tag, so
 even `#p:[<wallet pubkey>]` matches only an info event that carries that tag.
 That is deliberate: the wallet-auth / one-click Nostr flow, where a wallet
 introduces itself to an app it has never met, is out of scope. Adding it back
-means indexing `p` tags again, which the two-key layout above avoids (a single
+means indexing `p` tags again, which the single key above avoids (a single
 alias key per app would let any publisher hide another wallet, and replaying
 every announcement for an app multiplies the bytes one `REQ` can pull).
 

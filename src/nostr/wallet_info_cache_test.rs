@@ -82,31 +82,6 @@ fn test_info_event_caching() {
 }
 
 #[test]
-fn test_info_id_index() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-
-        let event = Event {
-            id: "id1".into(),
-            pubkey: "alice".into(),
-            kind: 13194,
-            tags: vec![],
-            content: String::new(),
-            sig: "sig1".into(),
-            created_at: 1000,
-        };
-        registry.info.cache(event.clone()).await;
-
-        let pk = registry.info.author_of("id1").await.unwrap();
-        assert_eq!(pk, Some("alice".into()));
-
-        let pk_missing = registry.info.author_of("nonexistent").await.unwrap();
-        assert_eq!(pk_missing, None);
-    });
-}
-
-#[test]
 fn test_delete_info() {
     futures::executor::block_on(async {
         let storage = MockStorage::new();
@@ -124,15 +99,10 @@ fn test_delete_info() {
         registry.info.cache(event.clone()).await;
 
         assert!(registry.info.get("alice").await.is_some());
-        assert_eq!(
-            registry.info.author_of("id1").await.unwrap(),
-            Some("alice".into())
-        );
 
         registry.info.delete("alice").await.unwrap();
 
         assert!(registry.info.get("alice").await.is_none());
-        assert_eq!(registry.info.author_of("id1").await.unwrap(), None);
 
         let data = registry.info.storage.data.lock().unwrap();
         assert!(!data.contains_key("info:alice"));
@@ -183,24 +153,6 @@ fn test_delete_info_for_nonexistent_pubkey() {
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
         registry.info.delete("nobody").await.unwrap();
         assert!(registry.info.get("nobody").await.is_none());
-    });
-}
-
-#[test]
-fn test_delete_info_removes_id_index_entry() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        let info = crate::common::test_helpers::test_event("info1", "wallet", 13194, vec![], 0);
-
-        registry.info.cache(info).await;
-        assert_eq!(
-            registry.info.author_of("info1").await.unwrap(),
-            Some("wallet".to_string())
-        );
-
-        registry.info.delete("wallet").await.unwrap();
-        assert_eq!(registry.info.author_of("info1").await.unwrap(), None);
     });
 }
 
@@ -394,136 +346,18 @@ fn test_forget_returns_the_removed_event() {
     });
 }
 
-// ── persisted `infoid:` reverse index ──
+// ── deletion by event id ──
 
-#[test]
-fn test_cache_info_persists_infoid_index() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(info_with_p_tags("info1", "wallet", &["app"]))
-            .await;
-
-        assert_eq!(
-            registry.info.author_by_id.get("info1").map(String::as_str),
-            Some("wallet")
-        );
-        let data = registry.info.storage.data.lock().unwrap();
-        assert_eq!(
-            data.get("infoid:info1").and_then(Value::as_str),
-            Some("wallet"),
-            "the id reverse index must be persisted for post-hibernation deletion"
-        );
-    });
-}
-
-#[test]
-fn test_find_info_pubkey_by_id_falls_back_to_storage() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(info_with_p_tags("info1", "wallet", &["app"]))
-            .await;
-
-        let restarted = simulate_hibernation(&registry.info.storage).await;
-        assert!(restarted.info.author_by_id.is_empty());
-        assert_eq!(
-            restarted.info.author_of("info1").await.unwrap().as_deref(),
-            Some("wallet"),
-            "the lookup must fall back to the persisted infoid key"
-        );
-        assert!(restarted.info.author_of("missing").await.unwrap().is_none());
-    });
-}
-
-#[test]
-fn test_republish_moves_infoid_index() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(info_with_p_tags("info1", "wallet", &["app"]))
-            .await;
-        registry
-            .info
-            .cache(republished(info_with_p_tags("info2", "wallet", &["app"])))
-            .await;
-
-        assert!(
-            !registry.info.author_by_id.contains_key("info1"),
-            "the superseded event id must leave the in-memory index"
-        );
-        assert_eq!(
-            registry.info.author_of("info1").await.unwrap(),
-            None,
-            "the superseded event id must leave storage too"
-        );
-        assert_eq!(
-            registry.info.author_of("info2").await.unwrap().as_deref(),
-            Some("wallet")
-        );
-        let data = registry.info.storage.data.lock().unwrap();
-        assert!(data.get("infoid:info1").is_none());
-        assert_eq!(
-            data.get("infoid:info2").and_then(Value::as_str),
-            Some("wallet")
-        );
-    });
-}
-
-#[test]
-fn test_republish_after_hibernation_cleans_infoid_index() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(info_with_p_tags("info1", "wallet", &["app1", "shared"]))
-            .await;
-
-        // Fresh index: the republish can only learn the old event from storage.
-        let mut restarted = simulate_hibernation(&registry.info.storage).await;
-        restarted
-            .info
-            .cache(republished(info_with_p_tags(
-                "info2",
-                "wallet",
-                &["app2", "shared"],
-            )))
-            .await;
-
-        assert_eq!(
-            restarted.info.author_of("info1").await.unwrap(),
-            None,
-            "the stale reverse index must be deleted from storage"
-        );
-        assert_eq!(
-            restarted.info.author_of("info2").await.unwrap().as_deref(),
-            Some("wallet")
-        );
-        let data = restarted.info.storage.data.lock().unwrap();
-        assert!(data.get("info-p:app1").is_none());
-        assert!(data.get("infoid:info1").is_none());
-    });
-}
-
-#[test]
-fn test_delete_info_removes_infoid_index() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(info_with_p_tags("info1", "wallet", &["app"]))
-            .await;
-
-        registry.info.delete("wallet").await.unwrap();
-
-        assert!(!registry.info.author_by_id.contains_key("info1"));
-        assert!(registry.info.author_of("info1").await.unwrap().is_none());
-        let data = registry.info.storage.data.lock().unwrap();
-        assert!(data.get("infoid:info1").is_none());
-    });
+/// Applies a kind 5 deletion that names `id` in an `e` tag. Older than the
+/// info event on purpose: by id, the time does not matter.
+async fn delete_by_id<S: Storage>(
+    registry: &mut WalletRegistry<S>,
+    id: &str,
+    author: &str,
+) -> Result<(), StorageError> {
+    let tags = vec![Tag::E(id.into(), vec![])];
+    let deletion = crate::common::test_helpers::test_event("deletion", author, 5, tags, 0);
+    registry.info.apply_deletion(&deletion).await
 }
 
 #[test]
@@ -536,19 +370,15 @@ fn test_delete_info_by_event_after_hibernation() {
             .await;
 
         let mut restarted = simulate_hibernation(&registry.info.storage).await;
-        assert!(restarted
-            .info
-            .delete_by_id("info1", "wallet")
+        delete_by_id(&mut restarted, "info1", "wallet")
             .await
-            .unwrap());
+            .unwrap();
 
         assert!(restarted.info.get("wallet").await.is_none());
         assert!(restarted.info.get("app").await.is_none());
-        assert!(restarted.info.author_of("info1").await.unwrap().is_none());
         let data = restarted.info.storage.data.lock().unwrap();
         assert!(data.get("info:wallet").is_none());
         assert!(data.get("info-p:app").is_none());
-        assert!(data.get("infoid:info1").is_none());
     });
 }
 
@@ -561,11 +391,9 @@ fn test_delete_info_by_event_rejects_other_author() {
             .cache(info_with_p_tags("info1", "wallet", &["app"]))
             .await;
 
-        assert!(!registry
-            .info
-            .delete_by_id("info1", "attacker")
+        delete_by_id(&mut registry, "info1", "attacker")
             .await
-            .unwrap());
+            .unwrap();
         assert_eq!(
             registry.info.get("wallet").await.map(|e| e.id),
             Some("info1".into())
@@ -586,10 +414,9 @@ fn test_delete_info_by_event_ignores_superseded_id() {
             .cache(republished(info_with_p_tags("info2", "wallet", &["app"])))
             .await;
 
-        assert!(
-            !registry.info.delete_by_id("info1", "wallet").await.unwrap(),
-            "an old event id must not delete the republished event"
-        );
+        delete_by_id(&mut registry, "info1", "wallet")
+            .await
+            .unwrap();
         assert_eq!(
             registry.info.get("wallet").await.map(|e| e.id),
             Some("info2".into())
@@ -612,11 +439,9 @@ fn test_delete_info_by_event_after_hibernation_ignores_superseded_id() {
             .cache(republished(info_with_p_tags("info2", "wallet", &["app"])))
             .await;
 
-        assert!(!restarted
-            .info
-            .delete_by_id("info1", "wallet")
+        delete_by_id(&mut restarted, "info1", "wallet")
             .await
-            .unwrap());
+            .unwrap();
         assert_eq!(
             restarted.info.get("wallet").await.map(|e| e.id),
             Some("info2".into())
@@ -628,36 +453,9 @@ fn test_delete_info_by_event_after_hibernation_ignores_superseded_id() {
 fn test_delete_info_by_event_unknown_id() {
     futures::executor::block_on(async {
         let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        assert!(!registry
-            .info
-            .delete_by_id("missing", "wallet")
+        delete_by_id(&mut registry, "missing", "wallet")
             .await
-            .unwrap());
-    });
-}
-
-#[test]
-fn test_delete_info_by_event_ignores_stale_reverse_index() {
-    futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), test_limits(), test_now);
-        registry
-            .info
-            .cache(republished(info_with_p_tags("info2", "wallet", &["app"])))
-            .await;
-
-        // Simulate a leftover reverse mapping for a superseded event id (e.g.
-        // legacy state written before republishing cleaned it up). The mapping
-        // resolves, but the current event is `info2`, so the delete must be
-        // refused instead of removing the newer event.
-        let mut leftover = std::collections::HashMap::new();
-        leftover.insert("infoid:info1".to_string(), serde_json::json!("wallet"));
-        registry.info.storage.put_batch(leftover).await.unwrap();
-
-        assert!(!registry.info.delete_by_id("info1", "wallet").await.unwrap());
-        assert_eq!(
-            registry.info.get("wallet").await.map(|e| e.id),
-            Some("info2".into())
-        );
+            .unwrap();
     });
 }
 
@@ -713,10 +511,6 @@ fn test_info_cache_evicts_the_oldest_event_beyond_the_cap() {
 
         let keys = stored_keys(&registry.info.storage);
         assert!(!keys.contains(&"info:wallet1".to_string()));
-        assert!(
-            !keys.contains(&"infoid:id1".to_string()),
-            "the evicted event must not leave its reverse mapping behind"
-        );
         assert!(keys.contains(&"info:wallet2".to_string()));
         assert!(keys.contains(&"info:wallet3".to_string()));
     });
@@ -788,7 +582,6 @@ fn test_info_cache_expiry_hides_and_deletes_an_old_event() {
 
         let keys = stored_keys(&registry.info.storage);
         assert!(!keys.contains(&"info:wallet".to_string()));
-        assert!(!keys.contains(&"infoid:id1".to_string()));
 
         set_test_time(1_700_000_000);
     });
@@ -1007,10 +800,6 @@ fn store_info(storage: &MockStorage, event: &Event) {
         format!("info:{}", event.pubkey),
         serde_json::to_value(event).unwrap(),
     );
-    data.insert(
-        format!("infoid:{}", event.id),
-        serde_json::json!(event.pubkey),
-    );
 }
 
 #[test]
@@ -1035,8 +824,7 @@ fn test_info_cache_trim_reads_every_page() {
         assert!(registry.info.get("wallet179").await.is_some());
         assert!(registry.info.get("wallet180").await.is_none());
         let data = registry.info.storage.inner.data.lock().unwrap();
-        assert!(!data.contains_key("infoid:id180"));
-        assert!(!data.contains_key("infoid:id299"));
+        assert_eq!(data.len(), 180);
     });
 }
 
@@ -1061,15 +849,7 @@ fn test_info_cache_trim_drops_oversized_entries() {
 
         let mut keys = stored_keys(&registry.info.storage);
         keys.sort();
-        assert_eq!(
-            keys,
-            vec![
-                "info:wallet-a",
-                "info:wallet-c",
-                "infoid:edge",
-                "infoid:small"
-            ]
-        );
+        assert_eq!(keys, vec!["info:wallet-a", "info:wallet-c",]);
         assert_eq!(registry.info.count, Some(2));
     });
 }
@@ -1099,12 +879,6 @@ fn test_older_info_event_does_not_replace_newer() {
         assert_eq!(
             registry.info.get("wallet").await.map(|e| e.id).as_deref(),
             Some("new")
-        );
-        let keys = stored_keys(&registry.info.storage);
-        assert!(keys.contains(&"infoid:new".to_string()));
-        assert!(
-            !keys.contains(&"infoid:old".to_string()),
-            "the stale mapping stays gone"
         );
     });
 }
@@ -1149,7 +923,6 @@ fn test_newer_info_event_still_replaces() {
         registry.info.cache(info_at("old", "wallet", 100)).await;
         registry.info.cache(info_at("new", "wallet", 101)).await;
         assert_eq!(cached_info_id(&registry, "wallet").as_deref(), Some("new"));
-        assert!(!stored_keys(&registry.info.storage).contains(&"infoid:old".to_string()));
     });
 }
 
@@ -1236,8 +1009,26 @@ fn test_listing_failed_midway_evicts_nothing() {
     });
 }
 
+/// Each row written counts against the daily quota, and anyone may publish: an
+/// info event costs one, whether it is the author's first or replaces one.
+#[test]
+fn test_publishing_an_info_event_writes_one_row() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        registry.info.cache(info_at("first", "wallet", 100)).await;
+        assert_eq!(*registry.info.storage.put_sizes.borrow(), [1]);
+        registry.info.storage.reset_ops();
+
+        registry.info.cache(info_at("second", "wallet", 200)).await;
+
+        assert_eq!(*registry.info.storage.put_sizes.borrow(), [1, 1]);
+        assert_eq!(registry.info.storage.ops.get(), 1, "one put, no delete");
+        assert_eq!(stored_keys(&registry.info.storage.inner), ["info:wallet"]);
+    });
+}
+
 /// When the new info event cannot be written, the previous one stays whole:
-/// in memory, in `info:`, and in its `infoid:` mapping.
+/// in memory and in `info:`.
 #[test]
 fn test_failed_info_write_keeps_the_previous_event() {
     futures::executor::block_on(async {
@@ -1250,8 +1041,7 @@ fn test_failed_info_write_keeps_the_previous_event() {
 
         assert_eq!(registry.info.get("w").await.unwrap().id, "old");
         let data = registry.info.storage.data.lock().unwrap();
-        assert_eq!(data.get("infoid:old"), Some(&serde_json::json!("w")));
-        assert!(!data.contains_key("infoid:new"));
+        assert_eq!(data["info:w"]["id"], "old");
     });
 }
 
@@ -1326,7 +1116,6 @@ fn test_unreadable_info_event_is_not_replaced() {
 
         let data = registry.info.storage.inner.data.lock().unwrap();
         assert_eq!(data["info:wallet"]["id"], "new");
-        assert!(!data.contains_key("infoid:old"));
     });
 }
 
@@ -1341,14 +1130,11 @@ fn test_unreadable_info_reads_change_nothing() {
             woken_with_failing_reads(&registry.info.storage, "info", capped(10));
 
         assert!(registry.info.get("wallet").await.is_none());
-        assert!(registry.info.author_of("e1").await.is_err());
-        assert!(registry.info.delete_by_id("e1", "wallet").await.is_err());
-        assert!(registry.info.delete("wallet").await.is_err());
+        assert!(delete_by_id(&mut registry, "e1", "wallet").await.is_err());
         fail.set(false);
 
         let data = registry.info.storage.inner.data.lock().unwrap();
         assert!(data.contains_key("info:wallet"));
-        assert!(data.contains_key("infoid:e1"));
     });
 }
 
@@ -1675,11 +1461,9 @@ fn test_deletion_removes_a_pinned_event() {
         registry.info.trim().await;
         assert_eq!(registry.info.pinned_count, 1);
 
-        assert!(registry
-            .info
-            .delete_by_id("wallet-info", "wallet")
+        delete_by_id(&mut registry, "wallet-info", "wallet")
             .await
-            .unwrap());
+            .unwrap();
 
         assert_eq!(
             stored_info_authors(&registry.info.storage),
