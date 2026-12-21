@@ -575,6 +575,17 @@ impl<S: Storage> WalletRegistry<S> {
         self.index.sub_count(conn_id) > 0
     }
 
+    /// Whether a subscription of the connection matches `event`. `false` when
+    /// its stored state cannot be read.
+    pub async fn receives(&mut self, conn_id: u32, event: &Event) -> bool {
+        if let Err(e) = self.load(conn_id).await {
+            log_error!("load failed: conn={}: {}", conn_id, e);
+            return false;
+        }
+        let subscriptions = self.index.get_subscriptions(conn_id);
+        subscriptions.values().flatten().any(|f| f.matches(event))
+    }
+
     fn restore_conn(&mut self, conn_id: u32, data: &Value) {
         self.index.restore(conn_id, data);
         let count = self.index.sub_count(conn_id);

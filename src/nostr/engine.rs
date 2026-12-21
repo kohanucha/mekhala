@@ -2,7 +2,7 @@ use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::event_id_of;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
-use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage};
+use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage, Tag};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info};
 use std::collections::HashSet;
@@ -35,6 +35,9 @@ pub struct NostrEngine<S: Storage> {
     registry: WalletRegistry<S>,
     limits: Limits,
     clock: fn() -> u64,
+    /// Connections that had a `REQ` refused, in memory only. See
+    /// [`Self::would_miss_response`].
+    refused_req: HashSet<u32>,
 }
 
 impl<S: Storage> NostrEngine<S> {
@@ -45,6 +48,7 @@ impl<S: Storage> NostrEngine<S> {
             registry: WalletRegistry::new(storage, limits, clock),
             limits,
             clock,
+            refused_req: HashSet::new(),
         }
     }
 
@@ -64,10 +68,19 @@ impl<S: Storage> NostrEngine<S> {
                     short(&sub_id, 16),
                     filters.len()
                 );
-                self.handle_req(conn_id, sub_id, filters).await
+                let responses = self.handle_req(conn_id, sub_id, filters).await;
+                if let [EngineResponse {
+                    message: RelayMessage::Closed(..),
+                    ..
+                }] = responses[..]
+                {
+                    self.refused_req.insert(conn_id);
+                }
+                responses
             }
             Ok(ClientMessage::BadReq(sub_id, reason)) => {
                 log_info!("✗ REQ refused: {}", short(&reason, LOG_TEXT_BYTES));
+                self.refused_req.insert(conn_id);
                 let message = RelayMessage::Closed(sub_id, reason);
                 vec![EngineResponse::send(conn_id, message)]
             }
@@ -97,6 +110,14 @@ impl<S: Storage> NostrEngine<S> {
         match self.validate_event(&event) {
             Ok(()) => {
                 let event_id = event.id.clone();
+                if self.would_miss_response(conn_id, &event).await {
+                    log_info!("✗ NWC request refused id={}", short(&event_id, 8));
+                    let reason = "error: request not sent to the wallet, \
+                                  no subscription would receive its response"
+                        .to_string();
+                    let error = RelayMessage::Ok(event_id, false, reason);
+                    return vec![EngineResponse::send(conn_id, error)];
+                }
                 let routed = match self.route_verified_event(event).await {
                     Ok(routed) => routed,
                     Err(e) => {
@@ -118,6 +139,33 @@ impl<S: Storage> NostrEngine<S> {
                 )]
             }
         }
+    }
+
+    /// Whether `event` is an NWC request whose response cannot reach the
+    /// client, because a `REQ` of the connection was refused and no other one
+    /// covers it. Alby's js-sdk ignores the `CLOSED` and sends the request
+    /// anyway: the wallet would pay, and the app would report a timeout and
+    /// invite a second payment.
+    async fn would_miss_response(&mut self, conn_id: u32, event: &Event) -> bool {
+        if event.kind != 23194 || !self.refused_req.contains(&conn_id) {
+            return false;
+        }
+        let Some(wallet) = event.tags.iter().find_map(Tag::pubkey) else {
+            return false;
+        };
+        let response = Event {
+            id: String::new(),
+            pubkey: wallet.to_string(),
+            created_at: (self.clock)().max(event.created_at),
+            kind: 23195,
+            tags: vec![
+                Tag::P(event.pubkey.clone(), vec![]),
+                Tag::E(event.id.clone(), vec![]),
+            ],
+            content: String::new(),
+            sig: String::new(),
+        };
+        !self.registry.receives(conn_id, &response).await
     }
 
     /// Validate an event without routing it. Returns `Ok(event_id)` if
@@ -301,6 +349,7 @@ impl<S: Storage> NostrEngine<S> {
     /// Final teardown: removes live index entries and persisted state.
     pub async fn on_terminate(&mut self, id: u32) {
         log_debug!("terminate conn={}", id);
+        self.refused_req.remove(&id);
         self.registry.on_terminate(id).await;
     }
 
