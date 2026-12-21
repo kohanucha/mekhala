@@ -27,7 +27,7 @@ const ORPHAN_SWEEP_KEY: &str = "orphan_sweep_at";
 /// Persistence boundary of the registry: a key/value store backed by Durable
 /// Object storage in production (see `cloudflare`) and `MockStorage` in
 /// tests. Keys follow the `conn:<id>`, `pk:<pubkey>`, `eid:<event id>`,
-/// `etag:<event id>`, `info:<pubkey>` and `infoid:<event id>` conventions.
+/// `etag:<event id>` and `info:<pubkey>` conventions.
 #[async_trait(?Send)]
 pub trait Storage {
     /// Reads the JSON value stored under `key`; `Ok(None)` when there is
@@ -763,9 +763,9 @@ impl<S: Storage> WalletRegistry<S> {
 
     /// Saves `conn:<id>` and adds the connection to `keys`, in one atomic write.
     ///
-    /// Only the keys of the change are written, not every key the connection
-    /// references: the stored keys already list it (see ADR 0002), so a
-    /// `REQ` costs what it adds, not the size of the connection.
+    /// Only the keys of the change are read, and of those only the ones that do
+    /// not list the connection yet are written (see ADR 0002): each row written
+    /// counts against the daily quota.
     async fn sync(&self, conn_id: u32, keys: &[String]) -> Result<(), StorageError> {
         let Some(state) = self.index.save(conn_id) else {
             delete_all(&*self.storage, &[format!("conn:{conn_id}")]).await;
@@ -779,8 +779,8 @@ impl<S: Storage> WalletRegistry<S> {
             let mut ids = parse_conn_ids(&stored.remove(&key).unwrap_or(Value::Null));
             if !ids.contains(&conn_id) {
                 ids.push(conn_id);
+                entries.insert(key, serde_json::json!(ids));
             }
-            entries.insert(key, serde_json::json!(ids));
         }
         self.put_all(entries).await
     }

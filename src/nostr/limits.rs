@@ -42,8 +42,7 @@ pub struct Limits {
     /// of thousands.
     pub max_routing_keys_per_connection: usize,
     /// Maximum number of unpinned wallet-service info events kept in the
-    /// cache (`info:` family). Each one also carries an `infoid:` reverse
-    /// mapping. `0` disables the cap.
+    /// cache (`info:` family). `0` disables the cap.
     ///
     /// An event is pinned while a stored subscription waits on its author
     /// (see `docs/design/info-cache.md`); pinned events are bounded by the

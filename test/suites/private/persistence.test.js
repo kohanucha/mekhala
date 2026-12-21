@@ -6,7 +6,7 @@
 //
 // What survives a restart (and is asserted here):
 //   - `info:<pubkey>`      → the cached kind 13194 event
-//   - `infoid:<event id>`  → kind 5 deletion by `e` tag
+//   - kind 5 deletion by `e` tag, which finds the event through its author
 //   - republishing reads the previous event from storage and drops stale ids
 //   - a `p` tag on an info event creates no discovery alias
 //
@@ -132,7 +132,7 @@ export async function testRestartPersistence() {
         assert(freshAlias.length === 0, "a p tag must not create a discovery alias");
         console.log("  ✅ Republish replaced the event and created no discovery alias.");
 
-        // 4. Kind 5 by e tag resolves `infoid:` from storage after the restart.
+        // 4. Kind 5 by e tag finds the stored event after the restart.
         const deletion = finalizeEvent(
           { kind: 5, created_at: now(), tags: [["e", info2.id]], content: "" },
           walletSk,
@@ -144,7 +144,7 @@ export async function testRestartPersistence() {
           authors: [walletPk],
         });
         assert(afterDelete.length === 0, `info survived deletion: ${afterDelete.length} event(s)`);
-        console.log("  ✅ Delete by e tag survived the restart (infoid mapping).");
+        console.log("  ✅ Delete by e tag works after the restart.");
 
         // 5. Fresh routing still works next to the recovered state.
         const liveAppSk = generateSecretKey();

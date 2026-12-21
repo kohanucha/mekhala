@@ -2398,6 +2398,25 @@ fn test_close_on_a_large_connection_writes_only_its_own_keys() {
     });
 }
 
+/// A repeated `REQ` changes no routing key, so it writes `conn:` only: each row
+/// written counts against the daily quota, and a client can repeat it at will.
+#[test]
+fn test_repeated_req_does_not_rewrite_its_routing_keys() {
+    futures::executor::block_on(async {
+        let mut registry = WalletRegistry::new(CountingStorage::new(), test_limits(), test_now);
+        let filters = hex_authors((0..10).map(|i| format!("k{i}")));
+        registry
+            .subscribe(1, "s".into(), filters.clone())
+            .await
+            .unwrap();
+        registry.storage.put_sizes.borrow_mut().clear();
+
+        registry.subscribe(1, "s".into(), filters).await.unwrap();
+
+        assert_eq!(*registry.storage.put_sizes.borrow(), [1]);
+    });
+}
+
 /// Sending the same `REQ` again restores a routing membership that was lost,
 /// even though the connection's keys did not change.
 #[test]
