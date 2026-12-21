@@ -426,9 +426,6 @@ impl<S: Storage> WalletRegistry<S> {
         // `REQ` again restores a membership that was lost.
         let mut req_keys: Vec<String> = filter_keys(&filters).into_iter().collect();
         req_keys.sort_unstable();
-        let may_pin = filters
-            .iter()
-            .any(|f| f.p_tags.is_some() || f.authors.is_some());
         self.index.subscribe(conn_id, sub_id.clone(), filters);
         if let Err(e) = self.sync(conn_id, &req_keys).await {
             log_error!(
@@ -454,11 +451,6 @@ impl<S: Storage> WalletRegistry<S> {
         // Only after a successful save, so the old keys still match `conn:`
         // if it fails.
         self.leave_dropped_keys(conn_id, &before, &after).await;
-        // This subscription may pin an author the last trim did not see. Adding
-        // its pubkeys instead would grow the set with every `REQ` until a trim.
-        if may_pin {
-            self.info.forget_pins();
-        }
         Ok(())
     }
 
@@ -901,11 +893,6 @@ fn parse_conn_ids(value: &Value) -> Vec<u32> {
             .iter()
             .filter_map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()))
             .collect(),
-        Value::Number(n) => n
-            .as_u64()
-            .and_then(|x| u32::try_from(x).ok())
-            .map(|x| vec![x])
-            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }

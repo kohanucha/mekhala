@@ -1,6 +1,5 @@
 //! Cached wallet info events (`kind` 13194): what is stored, what is evicted
 //! and what a NIP-09 deletion removes. See `docs/design/info-cache.md`.
-use super::limits::MAX_INFO_EVENT_BYTES;
 use super::wallet_registry::{delete_all, Storage};
 use super::{Event, Filter, Limits, StorageError, Tag};
 use crate::util::short;
@@ -54,7 +53,6 @@ impl From<&Event> for InfoSummary {
 #[derive(Default)]
 struct CachedInfo {
     events: Vec<InfoSummary>,
-    oversized: Vec<InfoSummary>,
     malformed: Vec<String>,
 }
 
@@ -62,8 +60,7 @@ struct CachedInfo {
 /// under `info:<author>`.
 ///
 /// An event is *pinned* while a stored subscription waits on its author
-/// (ADR 0003). Pins come from `conn:<id>`, so the only thing the rest of the
-/// relay has to say is that they may have changed ([`Self::forget_pins`]).
+/// (ADR 0003). Pins come from `conn:<id>`, which every trim reads again.
 pub struct WalletInfoCache<S: Storage> {
     storage: Rc<S>,
     limits: Limits,
@@ -81,9 +78,6 @@ pub struct WalletInfoCache<S: Storage> {
     /// How many of `count` were pinned at the last enumeration. They sit
     /// outside the cap, so a publish trims only past `max + pinned`.
     pinned_count: usize,
-    /// Authors pinned at the last enumeration; `None` until one has run since
-    /// the object woke. Lets a read keep an expired but pinned event.
-    pinned_authors: Option<HashSet<String>>,
 }
 
 impl<S: Storage> WalletInfoCache<S> {
@@ -95,14 +89,7 @@ impl<S: Storage> WalletInfoCache<S> {
             events: HashMap::new(),
             count: None,
             pinned_count: 0,
-            pinned_authors: None,
         }
-    }
-
-    /// Says that a new subscription may pin an author the last trim did not
-    /// see, so an expired event is served until the next trim decides.
-    pub fn forget_pins(&mut self) {
-        self.pinned_authors = None;
     }
 
     /// Applies a kind `5` deletion to the info event of its author: by the ids
@@ -252,38 +239,21 @@ impl<S: Storage> WalletInfoCache<S> {
     /// Cached wallet-service info event authored by `pubkey`. Reads the
     /// in-memory events first, then `info:<pubkey>`; nothing else resolves.
     ///
-    /// An expired event is treated as absent and removed: serving it would
-    /// keep advertising a wallet that may no longer exist. A pinned one is
-    /// served, since a subscription still waits on that wallet. After a wake,
-    /// or a `REQ` that names a pubkey, the pins are unknown, so the event is
-    /// served and the next trim decides.
+    /// An expired event is served until the next trim, the only place that
+    /// knows whether a subscription still waits on its wallet.
     pub async fn get(&mut self, pubkey: &str) -> Option<Event> {
-        let event = match self.load(pubkey).await {
-            Ok(event) => event?,
+        match self.load(pubkey).await {
+            Ok(event) => event,
             Err(e) => {
                 log_error!("info read failed: pk={}: {}", short(pubkey, 8), e);
-                return None;
+                None
             }
-        };
-        let unpinned = self
-            .pinned_authors
-            .as_ref()
-            .is_some_and(|pinned| !pinned.contains(pubkey));
-        if unpinned && self.is_expired(&event) {
-            log_debug!(
-                "info expired: pk={} age={}s",
-                short(pubkey, 8),
-                (self.clock)().saturating_sub(event.created_at)
-            );
-            self.prune(vec![InfoSummary::from(&event)]).await;
-            return None;
         }
-        Some(event)
     }
 
-    /// One pass over the cached info events: drop unreadable values, oversized
-    /// events and expired unpinned events, then evict the oldest unpinned
-    /// events beyond the cap. Pinned events are kept whatever their age.
+    /// One pass over the cached info events: drop unreadable values and
+    /// expired unpinned events, then evict the oldest unpinned events beyond
+    /// the cap. Pinned events are kept whatever their age.
     ///
     /// Eviction frees a tenth of the cap at a time, so a burst of publishes
     /// pays for one enumeration per eviction rather than one per publish.
@@ -325,7 +295,7 @@ impl<S: Storage> WalletInfoCache<S> {
         let now = (self.clock)();
         let mut pinned_kept = 0usize;
         let mut keep: Vec<InfoSummary> = Vec::new();
-        let mut drop: Vec<InfoSummary> = cached.oversized;
+        let mut drop: Vec<InfoSummary> = Vec::new();
         for event in cached.events {
             if pinned.contains(&event.pubkey) {
                 pinned_kept += 1;
@@ -360,7 +330,6 @@ impl<S: Storage> WalletInfoCache<S> {
         // *after* pruning, so the evictions are not subtracted twice.
         self.count = Some(keep.len().saturating_add(pinned_kept));
         self.pinned_count = pinned_kept;
-        self.pinned_authors = Some(pinned);
         removed
     }
 
@@ -396,14 +365,7 @@ impl<S: Storage> WalletInfoCache<S> {
         }
     }
 
-    /// Whether a cached event is past its time to live. `0` disables expiry.
-    fn is_expired(&self, event: &Event) -> bool {
-        let ttl = self.limits.info_ttl_seconds;
-        ttl > 0 && (self.clock)().saturating_sub(event.created_at) > ttl
-    }
-
-    /// Reads the cache one page at a time and sorts it into readable events,
-    /// events over [`MAX_INFO_EVENT_BYTES`] (stored before that limit existed)
+    /// Reads the cache one page at a time and sorts it into readable events
     /// and keys whose value no longer parses.
     async fn collect_cached(&self) -> Result<CachedInfo, StorageError> {
         let mut cached = CachedInfo::default();
@@ -420,9 +382,6 @@ impl<S: Storage> WalletInfoCache<S> {
             let full = page.len() == INFO_LIST_PAGE_SIZE;
             for (key, value) in page {
                 match serde_json::from_value::<Event>(value) {
-                    Ok(event) if event.json_len() > MAX_INFO_EVENT_BYTES => {
-                        cached.oversized.push(InfoSummary::from(&event));
-                    }
                     Ok(event) => cached.events.push(InfoSummary::from(&event)),
                     Err(_) => cached.malformed.push(key),
                 }
@@ -482,7 +441,7 @@ impl<S: Storage> WalletInfoCache<S> {
         }
     }
 
-    /// Loads the cached event for `pubkey` without applying the time to live.
+    /// Loads the cached event for `pubkey` from memory, then storage.
     async fn load(&mut self, pubkey: &str) -> Result<Option<Event>, StorageError> {
         if let Some(event) = self.events.get(pubkey).cloned() {
             return Ok(Some(event));
@@ -512,11 +471,6 @@ impl<S: Storage> WalletInfoCache<S> {
 
         if self.forget(pubkey).is_some() {
             self.take_from_count(1);
-            if let Some(pinned) = self.pinned_authors.as_mut() {
-                if pinned.remove(pubkey) {
-                    self.pinned_count = self.pinned_count.saturating_sub(1);
-                }
-            }
         }
         Ok(())
     }

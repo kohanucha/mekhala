@@ -1735,7 +1735,6 @@ async fn cache_expired_info(engine: &mut NostrEngine<MockStorage>, wallet: &str)
     engine.registry.info.cache(event).await;
 }
 
-/// Read from storage: `info.get` would itself drop an expired event.
 fn stores(data: &StoredData, key: &str) -> bool {
     data.lock().unwrap().contains_key(key)
 }
