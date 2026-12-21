@@ -1,7 +1,8 @@
 //! Cached wallet info events (`kind` 13194): what is stored, what is evicted
 //! and what a NIP-09 deletion removes. See `docs/design/info-cache.md`.
 use super::wallet_registry::{delete_all, Storage};
-use super::{Event, Filter, Limits, StorageError, Tag};
+use super::write_budget::WriteBudget;
+use super::{Event, Filter, Limits, RelayError, StorageError, Tag};
 use crate::util::short;
 use crate::{log_debug, log_error, log_info, log_warn};
 use serde::Deserialize;
@@ -21,13 +22,15 @@ const INFO_LIST_PAGE_SIZE: usize = 128;
 const CONN_LIST_PAGE_SIZE: usize = 32;
 
 /// What became of an info event given to [`WalletInfoCache::cache`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum CacheOutcome {
     /// It is the author's cached event now, or already was.
     Current,
     /// A newer event of the author is cached. This one is out of date and
     /// must not reach subscribers.
     Superseded,
+    /// The author's client may not write it now: its daily budget is spent.
+    Refused(RelayError),
     /// Storage failed, so it was not saved.
     Failed,
 }
@@ -63,6 +66,7 @@ struct CachedInfo {
 /// (ADR 0003). Pins come from `conn:<id>`, which every trim reads again.
 pub struct WalletInfoCache<S: Storage> {
     storage: Rc<S>,
+    budget: Rc<WriteBudget<S>>,
     limits: Limits,
     /// Current Unix time, injected so expiry is testable.
     clock: fn() -> u64,
@@ -81,9 +85,15 @@ pub struct WalletInfoCache<S: Storage> {
 }
 
 impl<S: Storage> WalletInfoCache<S> {
-    pub fn new(storage: Rc<S>, limits: Limits, clock: fn() -> u64) -> Self {
+    pub fn new(
+        storage: Rc<S>,
+        budget: Rc<WriteBudget<S>>,
+        limits: Limits,
+        clock: fn() -> u64,
+    ) -> Self {
         Self {
             storage,
+            budget,
             limits,
             clock,
             events: HashMap::new(),
@@ -183,6 +193,11 @@ impl<S: Storage> WalletInfoCache<S> {
             } else {
                 CacheOutcome::Superseded
             };
+        }
+
+        // The event now, and its removal later.
+        if let Err(e) = self.budget.charge(2).await {
+            return CacheOutcome::Refused(e);
         }
 
         let mut entries = HashMap::new();

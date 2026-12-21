@@ -85,3 +85,64 @@ export async function testMessageBudget() {
     console.log("✅ Frames sent after the close are dropped without a log line.");
   });
 }
+
+/** Each answer to a `REQ` for one new author, which costs 4 rows. */
+function reqNewAuthor(ws, subId) {
+  const author = getPublicKey(generateSecretKey());
+  const answer = waitForMessage(ws, (msg) => msg[1] === subId, 5000, `answer for ${subId}`);
+  ws.send(JSON.stringify(["REQ", subId, { kinds: [23195], authors: [author] }]));
+  return answer;
+}
+
+export async function testDailyWriteBudget() {
+  console.log("\n--- Testing the daily write budget across hibernation ---");
+
+  const vars = { WRITE_DAILY_ROWS_PER_IP: 10 };
+
+  // No secret: the Durable Object logs `public relay` each time it is built,
+  // which is what shows that it slept.
+  await withRelay({ port: PORTS.writeBudget, vars, secret: null }, async ({ wsURL, log }) => {
+    const starts = () => log().split("public relay:").length - 1;
+    const home = { "CF-Connecting-IP": "203.0.113.40" };
+    const client = await connect(wsURL, home);
+    check((await reqNewAuthor(client, "first"))[0] === "EOSE", "the first REQ is within the budget");
+
+    // The usage is saved with the charge; 10 s of silence and it sleeps.
+    await wait(17_000);
+    check((await reqNewAuthor(client, "second"))[0] === "EOSE", "the second REQ is within the budget");
+    const deadline = Date.now() + 10_000;
+    while (starts() < 2 && Date.now() < deadline) await wait(250);
+    check(starts() === 2, `the relay should have slept once, it started ${starts()} times`);
+
+    const refusal = await reqNewAuthor(client, "third");
+    check(
+      refusal[0] === "CLOSED" && refusal[2].startsWith("rate-limited: "),
+      `usage from before the sleep must count, got ${JSON.stringify(refusal)}`,
+    );
+    console.log("✅ The usage survived hibernation and the REQ over the budget was refused.");
+
+    // Alby's js-sdk sends the request even after its REQ was closed. Routing it
+    // would let the wallet pay with nobody listening for the answer.
+    const request = finalizeEvent(
+      { kind: 23194, created_at: now(), tags: [["p", "0".repeat(64)]], content: "pay" },
+      generateSecretKey(),
+    );
+    const ok = waitForMessage(client, (msg) => msg[1] === request.id, 5000, "OK for the request");
+    client.send(JSON.stringify(["EVENT", request]));
+    const [, , accepted, reason] = await ok;
+    check(
+      !accepted && reason.includes("no subscription would receive its response"),
+      `the request must be refused, got ${reason}`,
+    );
+    console.log("✅ An NWC request whose answer could not be received was refused.");
+
+    // A new connection does not start over; another address is not affected.
+    const again = await connect(wsURL, home);
+    check((await reqNewAuthor(again, "again"))[0] === "CLOSED", "a reconnect must not reset the budget");
+    const neighbour = await connect(wsURL, { "CF-Connecting-IP": "203.0.113.41" });
+    check((await reqNewAuthor(neighbour, "other"))[0] === "EOSE", "another address has its own budget");
+    console.log("✅ The budget follows the address, not the connection.");
+
+    for (const ws of [client, again, neighbour]) ws.close();
+  });
+}

@@ -23,4 +23,5 @@ export const PORTS = {
   infoSweepInterval: 8810,
   evictionSilentClient: 8811,
   addressReclaim: 8812,
+  writeBudget: 8813,
 };

@@ -101,6 +101,18 @@ fn read_limits(read: &impl Fn(&str) -> Option<String>, unparsed: &mut Vec<&'stat
             d.info_ttl_seconds,
             unparsed,
         ),
+        max_daily_rows_per_ip: parse_var(
+            read,
+            "WRITE_DAILY_ROWS_PER_IP",
+            d.max_daily_rows_per_ip,
+            unparsed,
+        ),
+        max_daily_rows_per_asn: parse_var(
+            read,
+            "WRITE_DAILY_ROWS_PER_ASN",
+            d.max_daily_rows_per_asn,
+            unparsed,
+        ),
     }
 }
 

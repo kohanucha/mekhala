@@ -78,6 +78,7 @@ const PRIVATE = [
   admission.testEvictionPicksTheLongestIdle,
   admission.testIdentityHeadersCannotBeForged,
   budget.testMessageBudget,
+  budget.testDailyWriteBudget,
   sweeps.testOrphanedConnectionCleanup,
   sweeps.testAlarmRunsWithoutIdleSweep,
   authModes.testAuthModes,
