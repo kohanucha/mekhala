@@ -561,27 +561,23 @@ fn test_info_cache_cap_zero_keeps_every_event() {
 }
 
 #[test]
-fn test_info_cache_expiry_hides_and_deletes_an_old_event() {
+fn test_expired_info_is_served_until_the_next_trim() {
     futures::executor::block_on(async {
         set_test_time(1_000_000);
         let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
         registry.info.cache(info_at("id1", "wallet", 999_980)).await;
-        // A trim makes the pins known; until then a read keeps the event.
-        registry.info.trim().await;
-
-        assert!(
-            registry.info.get("wallet").await.is_some(),
-            "20s old, inside the 60s lifetime"
+        assert_eq!(
+            registry.info.trim().await,
+            0,
+            "20s old, inside the lifetime"
         );
 
         set_test_time(1_000_061);
-        assert!(
-            registry.info.get("wallet").await.is_none(),
-            "81s old, past the 60s lifetime"
-        );
+        assert!(registry.info.get("wallet").await.is_some());
+        assert_eq!(stored_info_authors(&registry.info.storage), vec!["wallet"]);
 
-        let keys = stored_keys(&registry.info.storage);
-        assert!(!keys.contains(&"info:wallet".to_string()));
+        assert_eq!(registry.info.trim().await, 1);
+        assert!(registry.info.get("wallet").await.is_none());
 
         set_test_time(1_700_000_000);
     });
@@ -828,32 +824,6 @@ fn test_info_cache_trim_reads_every_page() {
     });
 }
 
-#[test]
-fn test_info_cache_trim_drops_oversized_entries() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let normal = info_at("small", "wallet-a", 1_000);
-        let mut oversized = info_at("big", "wallet-b", 1_001);
-        oversized.content = "a".repeat(MAX_INFO_EVENT_BYTES);
-        store_info(&storage, &normal);
-        store_info(&storage, &oversized);
-        let mut at_limit = info_at("edge", "wallet-c", 1_002);
-        at_limit.content.clear();
-        at_limit.content = "a".repeat(MAX_INFO_EVENT_BYTES - at_limit.json_len());
-        assert_eq!(at_limit.json_len(), MAX_INFO_EVENT_BYTES);
-        store_info(&storage, &at_limit);
-        // Far under the cap and no expiry: size alone has to remove it.
-        let mut registry = WalletRegistry::new(storage, capped(10), test_now);
-
-        assert_eq!(registry.info.trim().await, 1);
-
-        let mut keys = stored_keys(&registry.info.storage);
-        keys.sort();
-        assert_eq!(keys, vec!["info:wallet-a", "info:wallet-c",]);
-        assert_eq!(registry.info.count, Some(2));
-    });
-}
-
 // ── kind 13194 is replaceable: only a newer event replaces the cached one ──
 
 fn cached_info_id(registry: &WalletRegistry<MockStorage>, author: &str) -> Option<String> {
@@ -1048,7 +1018,7 @@ fn test_failed_info_write_keeps_the_previous_event() {
 /// An event exactly as old as the time to live is still live; it expires the
 /// second after.
 #[test]
-fn test_info_event_at_exactly_the_ttl_is_still_served_and_kept() {
+fn test_info_event_at_exactly_the_ttl_is_kept() {
     futures::executor::block_on(async {
         set_test_time(1_000_100);
         let mut registry = WalletRegistry::new(MockStorage::new(), expiring(100), test_now);
@@ -1058,10 +1028,9 @@ fn test_info_event_at_exactly_the_ttl_is_still_served_and_kept() {
             .await;
 
         assert_eq!(registry.info.trim().await, 0);
-        assert!(registry.info.get("wallet").await.is_some());
 
         set_test_time(1_000_101);
-        assert!(registry.info.get("wallet").await.is_none());
+        assert_eq!(registry.info.trim().await, 1);
         set_test_time(1_700_000_000);
     });
 }
@@ -1211,7 +1180,7 @@ fn test_subscribed_wallet_keeps_its_info_through_a_flood() {
 }
 
 #[test]
-fn test_expired_info_survives_trim_and_read_only_while_pinned() {
+fn test_expired_info_survives_trim_only_while_pinned() {
     futures::executor::block_on(async {
         set_test_time(1_000_000);
         let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
@@ -1228,98 +1197,9 @@ fn test_expired_info_survives_trim_and_read_only_while_pinned() {
         assert_eq!(registry.info.trim().await, 1);
         assert_eq!(stored_info_authors(&registry.info.storage), vec!["live"]);
         assert!(registry.info.get("live").await.is_some());
-        assert_eq!(
-            stored_info_authors(&registry.info.storage),
-            vec!["live"],
-            "a read keeps it too"
-        );
 
-        set_test_time(1_700_000_000);
-    });
-}
-
-#[test]
-fn test_expired_info_is_served_and_kept_before_the_pins_are_known() {
-    futures::executor::block_on(async {
-        set_test_time(1_000_000);
-        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
-        registry
-            .info
-            .cache(info_at("old-info", "wallet", 900_000))
-            .await;
-        assert_eq!(
-            registry.info.pinned_authors, None,
-            "as after a wake: no trim yet"
-        );
-
-        assert!(registry.info.get("wallet").await.is_some());
-        assert_eq!(stored_info_authors(&registry.info.storage), vec!["wallet"]);
-
-        // The next trim decides: nobody subscribes, so it goes.
+        registry.unsubscribe(7, "nwc".into()).await;
         assert_eq!(registry.info.trim().await, 1);
-        assert!(registry.info.get("wallet").await.is_none());
-
-        set_test_time(1_700_000_000);
-    });
-}
-
-#[test]
-fn test_expired_info_of_a_wallet_that_subscribed_after_the_trim_is_kept() {
-    futures::executor::block_on(async {
-        set_test_time(1_000_000);
-        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
-        registry.info.trim().await;
-        assert!(
-            registry.info.pinned_authors.is_some(),
-            "pins known, none pinned"
-        );
-
-        // A wallet reconnects, subscribes, and republishes an old event.
-        subscribe_as_wallet(&mut registry, 7, "nwc", "wallet").await;
-        registry
-            .info
-            .cache(info_at("old-info", "wallet", 900_000))
-            .await;
-
-        assert!(registry.info.get("wallet").await.is_some());
-        assert_eq!(stored_info_authors(&registry.info.storage), vec!["wallet"]);
-
-        set_test_time(1_700_000_000);
-    });
-}
-
-#[test]
-fn test_subscription_without_pubkeys_keeps_the_pins_known() {
-    futures::executor::block_on(async {
-        set_test_time(1_000_000);
-        let mut registry = WalletRegistry::new(MockStorage::new(), expiring(60), test_now);
-        registry
-            .info
-            .cache(info_at("old-info", "gone", 900_000))
-            .await;
-        registry.info.trim().await;
-        registry
-            .info
-            .cache(info_at("old-info-2", "gone", 900_001))
-            .await;
-
-        registry
-            .subscribe(
-                7,
-                "kinds".into(),
-                vec![Filter {
-                    kinds: Some(vec![23194]),
-                    ..Default::default()
-                }],
-            )
-            .await
-            .unwrap();
-
-        assert!(registry.info.get("gone").await.is_none());
-        assert_eq!(
-            stored_info_authors(&registry.info.storage),
-            Vec::<String>::new()
-        );
 
         set_test_time(1_700_000_000);
     });
@@ -1415,7 +1295,6 @@ fn test_failed_connection_listing_evicts_nothing() {
             vec!["w0", "w1", "w2"]
         );
         assert_eq!(registry.info.count, None, "the hint stays unknown");
-        assert_eq!(registry.info.pinned_authors, None);
     });
 }
 
@@ -1469,7 +1348,6 @@ fn test_deletion_removes_a_pinned_event() {
             stored_info_authors(&registry.info.storage),
             Vec::<String>::new()
         );
-        assert_eq!(registry.info.pinned_count, 0);
     });
 }
 

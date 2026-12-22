@@ -64,12 +64,10 @@ removes one, since that is the author's own request.
 - `WALLET_INFO_CACHE_TTL_SECONDS` expires unpinned events, measured from the event's
   own `created_at`. Enforced on the Durable Object alarm, at most once per
   `WALLET_INFO_CACHE_SWEEP_SECONDS` (default: an hour, since each run lists every
-  `info:` and `conn:` key), so a cache nobody reads still shrinks, and on read: `WalletInfoCache::get` deletes an expired event whose
-  author was not pinned at the last enumeration. After a wake, and after a
-  `REQ` that names a pubkey (it may pin one the last trim did not see), the
-  pins are unknown until the next trim, so the event is served and that trim
-  decides; a live wallet keeps working, at the cost of serving a stale
-  event to a few reads.
+  `info:` and `conn:` key), so a cache nobody reads still shrinks. A read never
+  checks the age: an expired event is served until the next trim, which knows
+  the pins. With the alarm off (`CONN_SWEEP_SECONDS=0`) only a trim on publish
+  expires events.
 
 ### One enumeration
 
@@ -77,8 +75,7 @@ Both bounds run through `WalletInfoCache::trim`. It lists `info:`
 128 entries per page, keeping only each event's author, id and `created_at`,
 then lists `conn:` 32 states per page (a state may be 64 KiB) to find the
 pins. The number of cached wallets is not tracked anywhere that survives
-hibernation, so the listing is the only way to size the cache. The same pass
-deletes events over the size cap that were stored before it existed. `0`
+hibernation, so the listing is the only way to size the cache. `0`
 disables either bound; setting both to `0` removes the enumeration entirely,
 and with it the pins, which nothing then needs.
 

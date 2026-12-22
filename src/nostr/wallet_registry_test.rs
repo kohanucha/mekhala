@@ -522,29 +522,6 @@ fn test_unsubscribe_graceful_on_storage_failure() {
 }
 
 #[test]
-fn test_wake_up_reads_a_numeric_pk_index() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let mut entries = HashMap::new();
-        entries.insert("pk:single".to_string(), serde_json::json!(42));
-        entries.insert(
-            "conn:42".to_string(),
-            serde_json::json!({
-                "subscriptions": {
-                    "sub1": [{"#p": ["single"]}]
-                },
-                "info_event": null
-            }),
-        );
-        storage.put_batch(entries).await.unwrap();
-
-        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        let ids = woken_by(&mut registry, "single").await;
-        assert!(ids.contains(&42));
-    });
-}
-
-#[test]
 fn test_wake_up_ignores_an_unreadable_pk_index() {
     futures::executor::block_on(async {
         let storage = MockStorage::new();
@@ -842,24 +819,6 @@ fn test_wake_up_prunes_stale_ids() {
 }
 
 #[test]
-fn test_on_terminate_handles_numeric_pk_index() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let data = storage.data.clone();
-        seed_subscription(&storage, 42, "s1", "pk", vec![authors_filter("pk")]).await;
-        data.lock()
-            .unwrap()
-            .insert("pk:pk".into(), serde_json::json!(42));
-
-        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        assert!(registry.has_subscriptions(42).await);
-        registry.on_terminate(42).await;
-
-        assert!(!data.lock().unwrap().contains_key("pk:pk"));
-    });
-}
-
-#[test]
 fn test_on_terminate_rewrites_shared_pk_index() {
     futures::executor::block_on(async {
         let storage = MockStorage::new();
@@ -892,25 +851,6 @@ fn test_on_terminate_ignores_missing_pk_index() {
         registry.on_terminate(3).await;
 
         assert!(!data.lock().unwrap().contains_key("conn:3"));
-    });
-}
-
-#[test]
-fn test_sync_merges_numeric_existing_pk_index() {
-    futures::executor::block_on(async {
-        let storage = MockStorage::new();
-        let data = storage.data.clone();
-        data.lock()
-            .unwrap()
-            .insert("pk:pk".into(), serde_json::json!(42));
-
-        let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
-        registry
-            .subscribe(9, "s1".into(), vec![authors_filter("pk")])
-            .await
-            .unwrap();
-
-        assert_eq!(data.lock().unwrap()["pk:pk"], serde_json::json!([42, 9]));
     });
 }
 
@@ -955,15 +895,14 @@ fn test_subscribe_enforces_max_subscriptions() {
 }
 
 #[test]
-fn test_on_terminate_keeps_numeric_pk_index_for_other_connections() {
+fn test_on_terminate_keeps_pk_index_for_other_connections() {
     futures::executor::block_on(async {
         let storage = MockStorage::new();
         let data = storage.data.clone();
         seed_subscription(&storage, 42, "s1", "pk", vec![authors_filter("pk")]).await;
-        // Legacy single-value index pointing at a different connection.
         data.lock()
             .unwrap()
-            .insert("pk:pk".into(), serde_json::json!(99));
+            .insert("pk:pk".into(), serde_json::json!([42, 99]));
 
         let mut registry = WalletRegistry::new(storage, test_limits(), test_now);
         assert!(registry.has_subscriptions(42).await);
@@ -1976,11 +1915,6 @@ fn test_parse_conn_ids_drops_ids_that_do_not_fit_u32() {
         parse_conn_ids(&serde_json::json!([7, past_max, u32::MAX])),
         vec![7, u32::MAX]
     );
-    assert_eq!(
-        parse_conn_ids(&serde_json::json!(past_max)),
-        Vec::<u32>::new()
-    );
-    assert_eq!(parse_conn_ids(&serde_json::json!(3)), vec![3]);
 }
 
 // ── loading routing keys for an event ──

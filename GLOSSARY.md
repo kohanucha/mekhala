@@ -101,7 +101,7 @@ The deep module that owns relay state:
 
 `WalletInfoCache` (`src/nostr/wallet_info_cache.rs`), owned by the registry as
 `info`, keeps the cached info events: replacement, the cap and expiry, pins and
-NIP-09 deletion. The registry only tells it that a `REQ` may have added a pin.
+NIP-09 deletion.
 
 ## Data flow
 

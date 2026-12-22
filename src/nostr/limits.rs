@@ -48,8 +48,7 @@ pub struct Limits {
     /// (see `docs/design/info-cache.md`); pinned events are bounded by the
     /// subscription limits instead, one per subscription.
     pub max_unpinned_info_events: usize,
-    /// How long an unpinned cached info event is served before it is treated
-    /// as absent and deleted. `0` disables expiry.
+    /// Age past which the next trim deletes an unpinned cached info event. `0` disables expiry.
     pub info_ttl_seconds: u64,
 }
 

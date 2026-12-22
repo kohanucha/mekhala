@@ -58,6 +58,9 @@ Rejected:
   enforced on publish; expiry may wait up to that interval.
   Amended 2026-12-16: every `INFO_CACHE_*` setting is now named
   `WALLET_INFO_CACHE_*`; the old names are not read.
+  Amended 2026-12-21: `get_info` no longer checks the age. Only the trim
+  expires events, so the pins are not kept between trims, and an expired event
+  is served until the next one.
 - `INFO_CACHE_MAX_EVENTS` is no longer read; a deployment that set it in the
   dashboard must rename it.
 - Right after a wake or a `REQ` that names a pubkey, an expired event of a

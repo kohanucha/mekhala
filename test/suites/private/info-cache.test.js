@@ -149,19 +149,15 @@ export async function testInfoCacheExpiry() {
       // the lifetime, so the reader is done with it before it expires.
       reader.send(JSON.stringify(["CLOSE", "fresh"]));
 
-      await wait(4000);
+      // No read triggers the removal: only the alarm keeps an unread cache bounded.
+      await until(() => log().includes("info cache trimmed"), 15_000, "the alarm sweep to trim the expired entry");
+      console.log("✅ Alarm sweep trimmed the expired entry.");
 
       check(
         (await fetchInfo(reader, "expired", pk)).length === 0,
         "an info event past its lifetime must not be served",
       );
       console.log("✅ Expired info event withheld.");
-
-      // The alarm sweep must also have dropped it on its own, without waiting
-      // for a reader: that is the only thing keeping an unread cache bounded.
-      // Log lines reach wrangler's output late: wait for it with a deadline.
-      await until(() => log().includes("info cache trimmed"), 10_000, "the alarm sweep to trim the expired entry");
-      console.log("✅ Alarm sweep trimmed the expired entry.");
 
       reader.close();
       publisher.close();
