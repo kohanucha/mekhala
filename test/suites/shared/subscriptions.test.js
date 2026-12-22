@@ -1,7 +1,7 @@
 import { WebSocket } from "ws";
 import { RELAY_URL } from "../../lib/env.js";
 import { until } from "../../lib/poll.js";
-import { closedReason } from "../../lib/ws.js";
+import { closedReason, publish, waitForMessage } from "../../lib/ws.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 /**
@@ -265,6 +265,27 @@ export async function testRefusedReqShapes() {
       throw new Error(`unexpected reason for an until past 2^53: ${bigUntil}`);
     }
     console.log("✅ A REQ whose until storage cannot hold is closed.");
+
+    // Alby's js-sdk sends the request even after its REQ was closed. Routing
+    // it would let the wallet pay while the app never sees the response.
+    const pay = (content) =>
+      finalizeEvent(
+        { kind: 23194, created_at: Math.floor(Date.now() / 1000), tags: [["p", author]], content },
+        generateSecretKey(),
+      );
+    const refused = pay("refused");
+    const ok = waitForMessage(ws, (msg) => msg[1] === refused.id, 5000, "OK for the request");
+    ws.send(JSON.stringify(["EVENT", refused]));
+    const [, , accepted, reason] = await ok;
+    if (accepted || !reason.startsWith("error: request not sent to the wallet")) {
+      throw new Error(`a request whose response cannot arrive was answered: ${accepted} ${reason}`);
+    }
+
+    const answered = pay("answered");
+    ws.send(JSON.stringify(["REQ", "answer", { kinds: [23195], authors: [author], "#e": [answered.id] }]));
+    await waitForMessage(ws, (msg) => msg[0] === "EOSE" && msg[1] === "answer", 5000, "EOSE");
+    await publish(ws, answered);
+    console.log("✅ A request is routed only if its response can arrive.");
   } finally {
     ws.close();
   }

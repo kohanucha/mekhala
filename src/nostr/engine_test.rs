@@ -2513,3 +2513,179 @@ fn test_deliveries_share_one_event() {
         assert!(Rc::ptr_eq(events[0], events[1]));
     });
 }
+
+// ── requests whose response cannot arrive ──
+
+const UNANSWERABLE: &str =
+    "error: request not sent to the wallet, no subscription would receive its response";
+
+fn hex(label: &str) -> String {
+    crate::common::test_helpers::hex_key(label)
+}
+
+/// A signed request to the wallet `wallet`.
+fn nwc_request(content: &str) -> Event {
+    let tags = vec![Tag::P(hex("wallet"), vec![])];
+    signed_event(&wallet_sk(), 23194, tags, content)
+}
+
+async fn send<S: Storage>(
+    engine: &mut NostrEngine<S>,
+    conn_id: u32,
+    event: &Event,
+) -> (bool, String) {
+    let frame = serde_json::json!(["EVENT", event]).to_string();
+    ok_response(&engine.handle_frame(conn_id, &frame).await)
+}
+
+/// Sends a `REQ` and says whether it was accepted.
+async fn req<S: Storage>(
+    engine: &mut NostrEngine<S>,
+    conn_id: u32,
+    filter: serde_json::Value,
+) -> bool {
+    let frame = serde_json::json!(["REQ", "s", filter]).to_string();
+    let responses = engine.handle_frame(conn_id, &frame).await;
+    !matches!(responses[0].message, RelayMessage::Closed(..))
+}
+
+fn accepted() -> (bool, String) {
+    (true, String::new())
+}
+
+fn refused() -> (bool, String) {
+    (false, UNANSWERABLE.to_string())
+}
+
+/// Whichever check refuses the `REQ`, the wallet must not get the request.
+#[test]
+fn test_request_is_refused_when_the_req_for_its_response_was() {
+    futures::executor::block_on(async {
+        let too_broad = serde_json::json!({"kinds": [1]});
+        let unsupported =
+            serde_json::json!({"kinds": [23195], "authors": [hex("wallet")], "#t": ["x"]});
+        for filter in [too_broad, unsupported] {
+            let mut engine = new_test_engine();
+            let wallet = serde_json::json!({"kinds": [23194], "#p": [hex("wallet")]});
+            assert!(req(&mut engine, 9, wallet).await);
+            assert_eq!(
+                send(&mut engine, 1, &nwc_request("before")).await,
+                accepted()
+            );
+
+            assert!(!req(&mut engine, 1, filter).await);
+            let request = nwc_request("after");
+            let frame = serde_json::json!(["EVENT", request]).to_string();
+            let responses = engine.handle_frame(1, &frame).await;
+            assert_eq!(ok_response(&responses), refused());
+            assert_eq!(responses.len(), 1, "the wallet gets nothing");
+
+            assert_eq!(
+                send(&mut engine, 2, &request).await,
+                accepted(),
+                "another client"
+            );
+        }
+    });
+}
+
+/// The case that costs money today: storage is down or over its quota.
+#[test]
+fn test_request_is_refused_when_its_req_could_not_be_saved() {
+    futures::executor::block_on(async {
+        let storage = MockStorage::with_fail();
+        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+        let request = nwc_request("pay");
+        let responses = serde_json::json!({"kinds": [23195], "#e": [request.id]});
+        assert!(!req(&mut engine, 1, responses).await);
+        assert_eq!(send(&mut engine, 1, &request).await, refused());
+    });
+}
+
+/// An unrelated refused `REQ` must not stop an app that can hear the wallet.
+#[test]
+fn test_request_passes_when_another_subscription_covers_its_response() {
+    futures::executor::block_on(async {
+        let request = nwc_request("pay");
+        let app = request.pubkey.clone();
+        let wallet = hex("wallet");
+        for (filter, covers) in [
+            (
+                serde_json::json!({"kinds": [23195], "authors": [wallet]}),
+                true,
+            ),
+            (serde_json::json!({"kinds": [23195], "#p": [app]}), true),
+            (
+                serde_json::json!({"kinds": [23195], "#e": [request.id]}),
+                true,
+            ),
+            (
+                serde_json::json!({"kinds": [23195], "#p": [app], "since": test_now()}),
+                true,
+            ),
+            (
+                serde_json::json!({"kinds": [23195], "#e": [hex("other")]}),
+                false,
+            ),
+            (
+                serde_json::json!({"kinds": [23196], "authors": [wallet], "#p": [app]}),
+                false,
+            ),
+        ] {
+            let mut engine = new_test_engine();
+            assert!(!req(&mut engine, 1, serde_json::json!({"kinds": [1]})).await);
+            assert!(req(&mut engine, 1, filter.clone()).await);
+            let expected = if covers { accepted() } else { refused() };
+            assert_eq!(send(&mut engine, 1, &request).await, expected, "{filter}");
+        }
+    });
+}
+
+/// What a wallet sends is an answer already: it always passes.
+#[test]
+fn test_responses_pass_after_a_refused_req() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        assert!(!req(&mut engine, 1, serde_json::json!({"kinds": [1]})).await);
+        let tags = vec![Tag::P(hex("app"), vec![]), Tag::E(hex("request"), vec![])];
+        let response = signed_event(&wallet_sk(), 23195, tags, "paid");
+        assert_eq!(send(&mut engine, 1, &response).await, accepted());
+    });
+}
+
+/// After a wake the subscription that covers the response is only in storage.
+#[test]
+fn test_stored_subscription_covers_the_response_unless_unreadable() {
+    futures::executor::block_on(async {
+        for (readable, expected) in [(true, accepted()), (false, refused())] {
+            let storage = MockStorage::new();
+            let data = storage.data.clone();
+            let mut asleep = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+            let responses = serde_json::json!({"kinds": [23195], "authors": [hex("wallet")]});
+            assert!(req(&mut asleep, 1, responses).await);
+
+            let storage = crate::common::storage_doubles::ReadFailure {
+                inner: MockStorage {
+                    data,
+                    ..MockStorage::new()
+                },
+                fail_reads: Rc::new(std::cell::Cell::new(!readable)),
+                prefix: "conn:",
+            };
+            let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+            assert!(!req(&mut engine, 1, serde_json::json!({"kinds": [1]})).await);
+            assert_eq!(send(&mut engine, 1, &nwc_request("pay")).await, expected);
+        }
+    });
+}
+
+#[test]
+fn test_terminated_connection_is_forgotten_as_refused() {
+    futures::executor::block_on(async {
+        let mut engine = new_test_engine();
+        assert!(!req(&mut engine, 1, serde_json::json!({"kinds": [1]})).await);
+        assert_eq!(engine.refused_req.len(), 1);
+        engine.on_terminate(1).await;
+        assert!(engine.refused_req.is_empty());
+    });
+}
