@@ -895,9 +895,9 @@ fn conn_state(subscriptions: &HashMap<String, Vec<Filter>>) -> Value {
     serde_json::json!({ "subscriptions": subscriptions })
 }
 
-/// Decodes a persisted connection list. Accepts both an array and a single
-/// number for state written by older versions. An id that does not fit `u32`
-/// is dropped: truncating it would name another connection.
+/// Decodes a persisted connection list; any value but an array is empty. An
+/// id that does not fit `u32` is dropped: truncating it would name another
+/// connection.
 fn parse_conn_ids(value: &Value) -> Vec<u32> {
     match value {
         Value::Array(arr) => arr
