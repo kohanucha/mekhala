@@ -168,7 +168,7 @@ fn test_registry_forgets_activity_on_remove() {
     let mut reg = ConnectionRegistry::new();
     reg.last_seen.insert(5, 42);
     reg.remove(5);
-    assert_eq!(reg.last_seen(5), None);
+    assert_eq!(reg.last_seen.get(&5), None);
 }
 
 #[test]
@@ -305,11 +305,65 @@ fn test_attachment_is_refreshed_once_per_interval() {
     );
 }
 
+fn seen_at(id: u32, ip_tag: Option<&str>, last_seen: u64) -> Attachment {
+    Attachment {
+        last_seen,
+        ..attachment(id, ip_tag, None)
+    }
+}
+
 #[test]
-fn test_last_seen_reports_the_recorded_activity() {
+fn test_idle_candidates_start_at_exactly_min_idle() {
+    let registry = ConnectionRegistry::new();
+    let attachments = [seen_at(1, None, 1_000), seen_at(2, None, 1_001)];
+    assert_eq!(
+        registry.idle_candidates(&attachments, 1_010, 10, None),
+        vec![(1_000, 1)]
+    );
+}
+
+#[test]
+fn test_idle_candidates_take_the_newer_of_memory_and_attachment() {
     let mut registry = ConnectionRegistry::new();
-    assert_eq!(registry.last_seen(7), None);
-    registry.last_seen.insert(7, 1_234);
-    assert_eq!(registry.last_seen(7), Some(1_234));
-    assert_eq!(registry.last_seen(8), None);
+    registry.last_seen.insert(1, 1_005);
+    registry.last_seen.insert(2, 900);
+    let attachments = [seen_at(1, None, 1_000), seen_at(2, None, 1_000)];
+    assert_eq!(
+        registry.idle_candidates(&attachments, 1_014, 10, None),
+        vec![(1_000, 2)]
+    );
+}
+
+#[test]
+fn test_idle_candidates_are_longest_idle_first() {
+    let mut registry = ConnectionRegistry::new();
+    // The attachment says 3 is oldest; memory knows it was active since.
+    registry.last_seen.insert(3, 1_050);
+    let attachments = [
+        seen_at(3, None, 900),
+        seen_at(1, None, 1_020),
+        seen_at(2, None, 1_000),
+    ];
+    assert_eq!(
+        registry.idle_candidates(&attachments, 2_000, 10, None),
+        vec![(1_000, 2), (1_020, 1), (1_050, 3)]
+    );
+}
+
+#[test]
+fn test_idle_candidates_keep_only_the_given_address() {
+    let registry = ConnectionRegistry::new();
+    let attachments = [
+        seen_at(1, Some("a"), 1_000),
+        seen_at(2, Some("b"), 1_000),
+        seen_at(3, None, 1_000),
+    ];
+    assert_eq!(
+        registry.idle_candidates(&attachments, 2_000, 10, Some("a")),
+        vec![(1_000, 1)]
+    );
+    assert_eq!(
+        registry.idle_candidates(&attachments, 2_000, 10, None),
+        vec![(1_000, 1), (1_000, 2), (1_000, 3)]
+    );
 }
