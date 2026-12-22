@@ -11,7 +11,6 @@ use crate::log_info;
 use crate::log_warn;
 use crate::nostr::engine::{EngineResponse, NostrEngine};
 use crate::nostr::wallet_registry::Storage;
-use crate::nostr::Limits;
 use futures::lock::Mutex;
 use js_sys::{Object, Reflect};
 use serde::Serialize;
@@ -193,19 +192,7 @@ impl DurableObject for CloudflareTransport {
         let storage = CloudflareStorage {
             storage: state.storage(),
         };
-        let limits = Limits {
-            max_filter_items: config.max_filter_items,
-            max_filters_per_req: config.max_filters_per_req,
-            max_event_tags: config.max_event_tags,
-            max_routing_keys_per_connection: config.max_routing_keys_per_connection,
-            max_unpinned_info_events: config.max_unpinned_info_events,
-            info_ttl_seconds: config.info_ttl_seconds,
-            ..Limits::new(
-                config.max_content_length,
-                config.max_subscriptions_per_connection,
-            )
-        };
-        let engine = NostrEngine::new_with_storage(storage, limits, crate::util::now);
+        let engine = NostrEngine::new_with_storage(storage, config.limits, crate::util::now);
 
         Self {
             config,

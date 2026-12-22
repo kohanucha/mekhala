@@ -55,3 +55,42 @@ fn test_log_info_is_off_unless_set_on() {
     assert!(is_on(Some("1")));
     assert!(is_on(Some("true")));
 }
+
+/// One place holds the defaults: an unset variable keeps `Limits::default`.
+#[test]
+fn test_unset_limits_are_the_engine_defaults() {
+    let mut unparsed = Vec::new();
+    let limits = read_limits(&|_: &str| None, &mut unparsed);
+    assert_eq!(format!("{limits:?}"), format!("{:?}", Limits::default()));
+    assert_eq!(unparsed, Vec::<&str>::new());
+}
+
+#[test]
+fn test_each_limit_reads_its_own_variable() {
+    let read = |name: &str| match name {
+        "EVENT_MAX_CONTENT_BYTES" => Some("1".to_string()),
+        "SUB_MAX_PER_CONN" => Some("2".to_string()),
+        "SUB_MAX_FILTER_VALUES" => Some("3".to_string()),
+        "SUB_MAX_FILTERS" => Some("4".to_string()),
+        "EVENT_MAX_TAGS" => Some("5".to_string()),
+        "SUB_MAX_ROUTING_KEYS" => Some("6".to_string()),
+        "WALLET_INFO_CACHE_MAX_UNPINNED" => Some("7".to_string()),
+        "WALLET_INFO_CACHE_TTL_SECONDS" => Some("8".to_string()),
+        _ => None,
+    };
+    let mut unparsed = Vec::new();
+    let l = read_limits(&read, &mut unparsed);
+    assert_eq!(
+        (
+            l.max_content_length,
+            l.max_subscriptions_per_connection,
+            l.max_filter_items,
+            l.max_filters_per_req,
+            l.max_event_tags,
+            l.max_routing_keys_per_connection,
+            l.max_unpinned_info_events,
+            l.info_ttl_seconds,
+        ),
+        (1, 2, 3, 4, 5, 6, 7, 8)
+    );
+}

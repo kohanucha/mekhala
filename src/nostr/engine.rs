@@ -212,51 +212,45 @@ impl<S: Storage> NostrEngine<S> {
         sub_id: String,
         filters: Vec<Filter>,
     ) -> Vec<EngineResponse> {
+        if let Some(reason) = self.req_refusal(&sub_id, &filters) {
+            return vec![EngineResponse::send(
+                id,
+                RelayMessage::Closed(sub_id, reason),
+            )];
+        }
+        self.process_req(id, sub_id, filters).await
+    }
+
+    /// Why a `REQ` is refused before anything is stored, if it is.
+    fn req_refusal(&self, sub_id: &str, filters: &[Filter]) -> Option<String> {
+        let limits = &self.limits;
         if sub_id.len() > MAX_SUB_ID_LENGTH {
-            let message = RelayMessage::Closed(
-                sub_id,
-                format!("invalid: subscription id too long (max {MAX_SUB_ID_LENGTH} bytes)"),
-            );
-            return vec![EngineResponse::send(id, message)];
+            return Some(format!(
+                "invalid: subscription id too long (max {MAX_SUB_ID_LENGTH} bytes)"
+            ));
         }
-
-        if filters.len() > self.limits.max_filters_per_req {
-            let message = RelayMessage::Closed(
-                sub_id,
-                format!(
-                    "invalid: too many filters (max {})",
-                    self.limits.max_filters_per_req
-                ),
-            );
-            return vec![EngineResponse::send(id, message)];
+        if filters.len() > limits.max_filters_per_req {
+            return Some(format!(
+                "invalid: too many filters (max {})",
+                limits.max_filters_per_req
+            ));
         }
-
-        if filters.iter().any(|f| f.exceeds_item_limit(&self.limits)) {
-            let message = RelayMessage::Closed(
-                sub_id,
-                format!(
-                    "invalid: filter too large (max {} values per field)",
-                    self.limits.max_filter_items
-                ),
-            );
-            return vec![EngineResponse::send(id, message)];
+        if filters.iter().any(|f| f.exceeds_item_limit(limits)) {
+            return Some(format!(
+                "invalid: filter too large (max {} values per field)",
+                limits.max_filter_items
+            ));
         }
-
         if !filters.iter().all(Filter::has_hex_values) {
-            let message = RelayMessage::Closed(
-                sub_id,
+            return Some(
                 "invalid: filter values of ids, authors, #p and #e take 64 lowercase hex characters"
                     .to_string(),
             );
-            return vec![EngineResponse::send(id, message)];
         }
-
         if !filters.iter().all(Filter::is_valid) {
-            let message = RelayMessage::Closed(sub_id, "invalid: filter too broad".to_string());
-            return vec![EngineResponse::send(id, message)];
+            return Some("invalid: filter too broad".to_string());
         }
-
-        self.process_req(id, sub_id, filters).await
+        None
     }
 
     /// Route event to subscribers without sending OK (caller already sent it).

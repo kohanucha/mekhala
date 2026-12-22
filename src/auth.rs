@@ -2,14 +2,6 @@
 
 use sha2::{Digest, Sha256};
 
-/// Auth failure returned by [`AccessPolicy::check_access`].
-#[derive(Debug, PartialEq, thiserror::Error)]
-pub enum AuthError {
-    /// The secret in the path is missing or wrong.
-    #[error("forbidden: missing or invalid relay secret")]
-    Forbidden,
-}
-
 /// Access control for the relay's HTTP endpoints.
 ///
 /// No secret (or an empty one) runs a public relay at the root path; setting
@@ -30,19 +22,12 @@ impl AccessPolicy {
         self.secret.is_none()
     }
 
-    /// Authorizes a request by the secret in its path, compared in constant
-    /// time.
-    ///
-    /// # Errors
-    ///
-    /// [`AuthError::Forbidden`] when the relay has a secret and
-    /// `provided_secret` does not match it.
-    pub fn check_access(&self, provided_secret: &str) -> Result<(), AuthError> {
-        match &self.secret {
-            None => Ok(()),
-            Some(expected) if constant_time_eq(provided_secret, expected) => Ok(()),
-            Some(_) => Err(AuthError::Forbidden),
-        }
+    /// Whether the secret in a request's path lets it in, compared in
+    /// constant time. A public relay lets every request in.
+    pub fn allows(&self, provided_secret: &str) -> bool {
+        self.secret
+            .as_ref()
+            .is_none_or(|expected| constant_time_eq(provided_secret, expected))
     }
 }
 

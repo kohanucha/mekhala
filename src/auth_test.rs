@@ -4,13 +4,9 @@ use super::*;
 fn test_private_mode_requires_the_exact_secret() {
     let policy = AccessPolicy::new(Some("Secret123".into()));
     assert!(!policy.is_public());
-    assert_eq!(policy.check_access("Secret123"), Ok(()));
+    assert!(policy.allows("Secret123"));
     for wrong in ["", "secret123", "SECRET123", "Secret1234", "Secret12"] {
-        assert_eq!(
-            policy.check_access(wrong),
-            Err(AuthError::Forbidden),
-            "{wrong:?}"
-        );
+        assert!(!policy.allows(wrong), "{wrong:?}");
     }
 }
 
@@ -22,7 +18,7 @@ fn test_no_secret_runs_a_public_relay() {
         let policy = AccessPolicy::new(configured.clone());
         assert!(policy.is_public(), "{configured:?}");
         for provided in ["", "anything"] {
-            assert_eq!(policy.check_access(provided), Ok(()), "{provided:?}");
+            assert!(policy.allows(provided), "{provided:?}");
         }
     }
 }
