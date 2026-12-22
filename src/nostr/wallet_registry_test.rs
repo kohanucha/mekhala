@@ -430,7 +430,11 @@ fn test_registry_lazy_deletion() {
 fn test_subscription_limit_exceeded() {
     futures::executor::block_on(async {
         let storage = MockStorage::new();
-        let limits = Limits::new(65536, 0);
+        let limits = Limits {
+            max_content_length: 65536,
+            max_subscriptions_per_connection: 0,
+            ..Limits::default()
+        };
         let mut registry = WalletRegistry::new(storage, limits, test_now);
 
         let result = registry
@@ -876,7 +880,15 @@ fn test_sync_ignores_unparseable_pk_index() {
 #[test]
 fn test_subscribe_enforces_max_subscriptions() {
     futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), Limits::new(65536, 2), test_now);
+        let mut registry = WalletRegistry::new(
+            MockStorage::new(),
+            Limits {
+                max_content_length: 65536,
+                max_subscriptions_per_connection: 2,
+                ..Limits::default()
+            },
+            test_now,
+        );
         registry
             .subscribe(1, "s1".into(), vec![authors_filter("pk")])
             .await
@@ -1129,7 +1141,15 @@ fn test_unsubscribe_prunes_secondary_index_keys() {
 #[test]
 fn test_subscribe_replaces_existing_subscription_at_limit() {
     futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), Limits::new(65536, 1), test_now);
+        let mut registry = WalletRegistry::new(
+            MockStorage::new(),
+            Limits {
+                max_content_length: 65536,
+                max_subscriptions_per_connection: 1,
+                ..Limits::default()
+            },
+            test_now,
+        );
         registry
             .subscribe(1, "s1".into(), vec![authors_filter("alice")])
             .await
@@ -1291,7 +1311,15 @@ fn test_failed_replace_keeps_old_routing_keys() {
 #[test]
 fn test_subscribe_new_subscription_at_limit_is_rejected() {
     futures::executor::block_on(async {
-        let mut registry = WalletRegistry::new(MockStorage::new(), Limits::new(65536, 1), test_now);
+        let mut registry = WalletRegistry::new(
+            MockStorage::new(),
+            Limits {
+                max_content_length: 65536,
+                max_subscriptions_per_connection: 1,
+                ..Limits::default()
+            },
+            test_now,
+        );
         registry
             .subscribe(1, "s1".into(), vec![authors_filter("alice")])
             .await

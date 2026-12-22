@@ -1,4 +1,4 @@
-use crate::auth::{AccessPolicy, AuthError};
+use crate::auth::AccessPolicy;
 use crate::cloudflare::config::CloudflareConfig;
 use crate::cloudflare::{apply_security_headers, create_cors_response};
 use worker::{Env, Method, Request, Response, Result, RouteContext, Router};
@@ -18,36 +18,20 @@ pub async fn run(req: Request, env: Env) -> Result<Response> {
 
 async fn handle_request(req: Request, ctx: RouteContext<()>) -> Result<Response> {
     if req.method() == Method::Options {
-        return handle_options();
+        return create_cors_response(Response::ok("")?);
     }
 
-    if let Some(auth_error) = handle_auth(&req, &ctx)? {
-        return Ok(auth_error);
+    let policy = AccessPolicy::new(CloudflareConfig::from_env(&ctx.env).relay_secret);
+    let provided_secret = ctx.param("secret").map(String::as_str).unwrap_or_default();
+    if !policy.allows(provided_secret) {
+        return apply_security_headers(Response::error("Not Found", 404)?);
     }
 
     if is_websocket_upgrade(&req) {
-        return handle_upgrade(req, &ctx).await;
+        return crate::cloudflare::transport::connect(req, &ctx.env).await;
     }
 
     handle_nip11(&ctx.env)
-}
-
-fn handle_options() -> Result<Response> {
-    create_cors_response(Response::ok("")?)
-}
-
-fn handle_auth(_req: &Request, ctx: &RouteContext<()>) -> Result<Option<Response>> {
-    let config = CloudflareConfig::from_env(&ctx.env);
-    let policy = AccessPolicy::new(config.relay_secret);
-    let provided_secret = ctx.param("secret").map(String::as_str).unwrap_or_default();
-
-    match policy.check_access(provided_secret) {
-        Ok(()) => Ok(None),
-        Err(AuthError::Forbidden) => Ok(Some(apply_security_headers(Response::error(
-            "Not Found",
-            404,
-        )?)?)),
-    }
 }
 
 fn is_websocket_upgrade(req: &Request) -> bool {
@@ -56,10 +40,6 @@ fn is_websocket_upgrade(req: &Request) -> bool {
         .ok()
         .flatten()
         .is_some_and(|u| u.to_lowercase() == "websocket")
-}
-
-async fn handle_upgrade(req: Request, ctx: &RouteContext<()>) -> Result<Response> {
-    crate::cloudflare::transport::connect(req, &ctx.env).await
 }
 
 /// NIP-11 relay information document.
@@ -77,11 +57,11 @@ fn handle_nip11(env: &Env) -> Result<Response> {
         "description": "Nostr Wallet Connect relay. Supports plain NWC connection strings: cached kind 13194 wallet info events are replayed for `authors` filters. Wallet-auth discovery, where a wallet announces itself to an app through a `p` tag on its info event, is not supported.",
         "supported_nips": [1, 9, 11, 47],
         "limitation": {
-            "max_subscriptions": config.max_subscriptions_per_connection,
+            "max_subscriptions": config.limits.max_subscriptions_per_connection,
             "max_subid_length": crate::nostr::limits::MAX_SUB_ID_LENGTH,
-            "max_filters": config.max_filters_per_req,
-            "max_event_tags": config.max_event_tags,
-            "max_content_length": config.max_content_length,
+            "max_filters": config.limits.max_filters_per_req,
+            "max_event_tags": config.limits.max_event_tags,
+            "max_content_length": config.limits.max_content_length,
         }
     });
     crate::cloudflare::transport::create_response(&info, "application/nostr+json")

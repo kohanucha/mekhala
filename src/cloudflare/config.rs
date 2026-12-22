@@ -1,21 +1,16 @@
+use crate::nostr::Limits;
 use std::str::FromStr;
 use worker::Env;
 
 pub struct CloudflareConfig {
-    pub max_content_length: usize,
-    pub max_subscriptions_per_connection: usize,
-    pub max_filter_items: usize,
-    pub max_filters_per_req: usize,
-    pub max_event_tags: usize,
-    pub max_routing_keys_per_connection: usize,
+    /// Relay limits; an unset variable keeps the value of `Limits::default`.
+    pub limits: Limits,
     pub max_connections: usize,
     pub max_connections_per_ip: usize,
     pub max_connections_per_asn: usize,
     pub idle_timeout_seconds: usize,
     pub connection_sweep_seconds: usize,
     pub evict_min_idle_seconds: usize,
-    pub max_unpinned_info_events: usize,
-    pub info_ttl_seconds: u64,
     pub orphan_sweep_seconds: u64,
     pub info_sweep_seconds: u64,
     pub wallet_region: Option<String>,
@@ -30,23 +25,9 @@ impl CloudflareConfig {
         let read = |name: &str| env.var(name).ok().map(|v| v.to_string());
         let mut unparsed = Vec::new();
         crate::util::set_info_logs(is_on(read("LOG_INFO").as_deref()));
+        let limits = read_limits(&read, &mut unparsed);
         Self {
-            max_content_length: parse_var(&read, "EVENT_MAX_CONTENT_BYTES", 98_304, &mut unparsed),
-            max_subscriptions_per_connection: parse_var(
-                &read,
-                "SUB_MAX_PER_CONN",
-                100,
-                &mut unparsed,
-            ),
-            max_filter_items: parse_var(&read, "SUB_MAX_FILTER_VALUES", 10, &mut unparsed),
-            max_filters_per_req: parse_var(&read, "SUB_MAX_FILTERS", 10, &mut unparsed),
-            max_event_tags: parse_var(&read, "EVENT_MAX_TAGS", 10, &mut unparsed),
-            max_routing_keys_per_connection: parse_var(
-                &read,
-                "SUB_MAX_ROUTING_KEYS",
-                1_000,
-                &mut unparsed,
-            ),
+            limits,
             max_connections: parse_var(&read, "CONN_MAX_TOTAL", 100, &mut unparsed),
             max_connections_per_ip: parse_var(&read, "CONN_MAX_PER_IP", 10, &mut unparsed),
             max_connections_per_asn: parse_var(&read, "CONN_MAX_PER_ASN", 20, &mut unparsed),
@@ -56,18 +37,6 @@ impl CloudflareConfig {
                 &read,
                 "CONN_EVICT_MIN_IDLE_SECONDS",
                 10,
-                &mut unparsed,
-            ),
-            max_unpinned_info_events: parse_var(
-                &read,
-                "WALLET_INFO_CACHE_MAX_UNPINNED",
-                1_000,
-                &mut unparsed,
-            ),
-            info_ttl_seconds: parse_var(
-                &read,
-                "WALLET_INFO_CACHE_TTL_SECONDS",
-                2_592_000,
                 &mut unparsed,
             ),
             orphan_sweep_seconds: parse_var(
@@ -92,6 +61,46 @@ impl CloudflareConfig {
             relay_secret: read("AUTH_RELAY_SECRET"),
             unparsed,
         }
+    }
+}
+
+/// The relay limits from their variables, each defaulting to `Limits::default`.
+fn read_limits(read: &impl Fn(&str) -> Option<String>, unparsed: &mut Vec<&'static str>) -> Limits {
+    let d = Limits::default();
+    Limits {
+        max_content_length: parse_var(
+            read,
+            "EVENT_MAX_CONTENT_BYTES",
+            d.max_content_length,
+            unparsed,
+        ),
+        max_subscriptions_per_connection: parse_var(
+            read,
+            "SUB_MAX_PER_CONN",
+            d.max_subscriptions_per_connection,
+            unparsed,
+        ),
+        max_filter_items: parse_var(read, "SUB_MAX_FILTER_VALUES", d.max_filter_items, unparsed),
+        max_filters_per_req: parse_var(read, "SUB_MAX_FILTERS", d.max_filters_per_req, unparsed),
+        max_event_tags: parse_var(read, "EVENT_MAX_TAGS", d.max_event_tags, unparsed),
+        max_routing_keys_per_connection: parse_var(
+            read,
+            "SUB_MAX_ROUTING_KEYS",
+            d.max_routing_keys_per_connection,
+            unparsed,
+        ),
+        max_unpinned_info_events: parse_var(
+            read,
+            "WALLET_INFO_CACHE_MAX_UNPINNED",
+            d.max_unpinned_info_events,
+            unparsed,
+        ),
+        info_ttl_seconds: parse_var(
+            read,
+            "WALLET_INFO_CACHE_TTL_SECONDS",
+            d.info_ttl_seconds,
+            unparsed,
+        ),
     }
 }
 

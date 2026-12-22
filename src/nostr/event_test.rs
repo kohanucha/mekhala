@@ -364,7 +364,11 @@ fn test_compute_id_covers_tags_and_content() {
 
 #[test]
 fn test_verify_content_length_boundary() {
-    let limits = Limits::new(4, 100);
+    let limits = Limits {
+        max_content_length: 4,
+        max_subscriptions_per_connection: 100,
+        ..Limits::default()
+    };
     let event = Event {
         id: "id".into(),
         pubkey: "pk".into(),

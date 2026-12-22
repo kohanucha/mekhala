@@ -52,18 +52,6 @@ pub struct Limits {
     pub info_ttl_seconds: u64,
 }
 
-impl Limits {
-    /// Explicit construction of the two original ceilings; the key/tag
-    /// ceilings keep their defaults.
-    pub fn new(max_content_length: usize, max_subscriptions_per_connection: usize) -> Self {
-        Self {
-            max_content_length,
-            max_subscriptions_per_connection,
-            ..Self::default()
-        }
-    }
-}
-
 impl Default for Limits {
     /// Conservative defaults used when no configuration is provided (96 KiB
     /// content, 100 subscriptions per connection, 10 values per filter field,
