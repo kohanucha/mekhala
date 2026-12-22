@@ -167,9 +167,32 @@ impl ConnectionRegistry {
         }
     }
 
-    /// Most recent activity this instance has seen for `id`.
-    pub fn last_seen(&self, id: u32) -> Option<u64> {
-        self.last_seen.get(&id).copied()
+    /// Connections idle for at least `min_idle` seconds at `now`, longest idle
+    /// first, as `(idle_since, id)`. With an `ip_tag`, only that address's.
+    ///
+    /// Idle time merges this instance's record (accurate while awake) with the
+    /// attachment, which lags it by up to the refresh interval: sorting on the
+    /// attachment alone could hide the real longest-idle connection.
+    pub fn idle_candidates(
+        &self,
+        attachments: &[Attachment],
+        now: u64,
+        min_idle: u64,
+        ip_tag: Option<&str>,
+    ) -> Vec<(u64, u32)> {
+        let mut candidates: Vec<(u64, u32)> = attachments
+            .iter()
+            .filter(|attachment| ip_tag.is_none() || attachment.ip_tag.as_deref() == ip_tag)
+            .map(|attachment| {
+                let observed = self.last_seen.get(&attachment.id).copied();
+                let seen =
+                    observed.map_or(attachment.last_seen, |seen| seen.max(attachment.last_seen));
+                (seen, attachment.id)
+            })
+            .filter(|(seen, _)| now.saturating_sub(*seen) >= min_idle)
+            .collect();
+        candidates.sort_unstable();
+        candidates
     }
 
     pub fn identify(&self, ws: &WebSocket) -> Option<u32> {

@@ -488,39 +488,18 @@ impl CloudflareTransport {
     /// Every candidate may be checked: a subscribed one is read from storage
     /// only the first time after a wake, then answered from memory.
     async fn reclaim_idle_slot(&self, now: u64, min_idle: u64, ip_tag: Option<&str>) -> bool {
-        // Order and eligibility both use the merged activity time: an
-        // attachment can lag the memory record by up to the refresh interval,
-        // and sorting on it alone could hide the real oldest candidate.
-        let mut candidates: Vec<(u64, u32)> = self
-            .open_sockets()
-            .iter()
-            .filter_map(attachment_of)
-            .filter(|attachment| ip_tag.is_none() || attachment.ip_tag.as_deref() == ip_tag)
-            .map(|attachment| (self.idle_since(&attachment), attachment.id))
-            .collect();
-        candidates.sort_unstable();
-
+        let candidates = self.idle_candidates(now, min_idle, ip_tag);
         for (seen, id) in candidates {
-            if now.saturating_sub(seen) < min_idle {
-                // Sorted oldest first: every remaining candidate is younger.
-                break;
-            }
-
             let mut engine = self.engine.lock().await;
             if engine.has_subscriptions(id).await {
                 continue;
             }
 
             // Another newcomer may have taken this slot while the lock was held.
-            let Some(ws) = self
-                .open_sockets()
-                .into_iter()
-                .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id))
-            else {
+            let Some(ws) = self.open_socket(id) else {
                 continue;
             };
-            engine.on_terminate(id).await;
-            self.connections.borrow_mut().remove(id);
+            self.end_connection(&mut engine, id).await;
             drop(engine);
 
             let _ = ws.close(Some(1000), Some("connection slot reclaimed"));
@@ -547,31 +526,25 @@ impl CloudflareTransport {
         let now = crate::util::now();
         let mut closed = 0usize;
 
-        for ws in self.open_sockets() {
-            let Some(attachment) = attachment_of(&ws) else {
+        for (seen, id) in self.idle_candidates(now, idle_timeout, None) {
+            let Some(ws) = self.open_socket(id) else {
                 continue;
             };
-            let seen = self.idle_since(&attachment);
-            if now.saturating_sub(seen) < idle_timeout {
-                continue;
-            }
-
             let mut engine = self.engine.lock().await;
-            if engine.has_subscriptions(attachment.id).await {
+            if engine.has_subscriptions(id).await {
                 continue;
             }
 
-            engine.on_terminate(attachment.id).await;
-            self.connections.borrow_mut().remove(attachment.id);
+            self.end_connection(&mut engine, id).await;
             drop(engine);
 
             log_info!(
                 "- conn={} idle {}s with no subscriptions: closing",
-                attachment.id,
+                id,
                 now.saturating_sub(seen)
             );
             if let Err(e) = ws.close(Some(1000), Some("idle timeout")) {
-                log_warn!("close failed for conn={}: {}", attachment.id, e);
+                log_warn!("close failed for conn={}: {}", id, e);
             }
             closed += 1;
         }
@@ -609,12 +582,30 @@ impl CloudflareTransport {
         }
     }
 
-    /// Most recent activity known for a connection, merging this instance's
-    /// record (accurate while awake) with the attachment (written before
-    /// hibernation, refreshed at most every `ATTACHMENT_REFRESH_SECONDS`).
-    fn idle_since(&self, attachment: &Attachment) -> u64 {
-        let observed = self.connections.borrow().last_seen(attachment.id);
-        observed.map_or(attachment.last_seen, |seen| seen.max(attachment.last_seen))
+    /// Open connections idle for at least `min_idle` seconds, longest idle
+    /// first (see [`ConnectionRegistry::idle_candidates`]).
+    fn idle_candidates(&self, now: u64, min_idle: u64, ip_tag: Option<&str>) -> Vec<(u64, u32)> {
+        let attachments: Vec<Attachment> = self
+            .open_sockets()
+            .iter()
+            .filter_map(attachment_of)
+            .collect();
+        self.connections
+            .borrow()
+            .idle_candidates(&attachments, now, min_idle, ip_tag)
+    }
+
+    /// The open socket of connection `id`, if it still has one.
+    fn open_socket(&self, id: u32) -> Option<WebSocket> {
+        self.open_sockets()
+            .into_iter()
+            .find(|ws| attachment_of(ws).is_some_and(|attachment| attachment.id == id))
+    }
+
+    /// Removes the connection's stored state and forgets its socket.
+    async fn end_connection(&self, engine: &mut NostrEngine<CloudflareStorage>, id: u32) {
+        engine.on_terminate(id).await;
+        self.connections.borrow_mut().remove(id);
     }
 
     /// Arms the alarm if it is enabled and not already scheduled.
@@ -671,8 +662,7 @@ impl CloudflareTransport {
             return;
         };
         log_info!("- conn={} disconnected", id);
-        engine.on_terminate(id).await;
-        self.connections.borrow_mut().remove(id);
+        self.end_connection(&mut engine, id).await;
     }
 
     async fn process_responses(
@@ -694,8 +684,7 @@ impl CloudflareTransport {
                 // Hibernated sockets are still listed, so a missing one was
                 // dropped without a close event (a deploy or an eviction).
                 log_info!("- conn={} has no socket: removing its state", id);
-                engine.on_terminate(id).await;
-                self.connections.borrow_mut().remove(id);
+                self.end_connection(engine, id).await;
                 gone.insert(id);
                 continue;
             };
