@@ -1918,6 +1918,44 @@ fn test_replay_reads_each_wallet_once_however_many_filters_name_it() {
     });
 }
 
+/// An NWC filter can never receive an info event, so reading `info:` for its
+/// authors and `#p` would only cost storage rows.
+#[test]
+fn test_replay_reads_no_wallet_for_filters_without_the_info_kind() {
+    futures::executor::block_on(async {
+        let keys = std::rc::Rc::default();
+        let storage = InfoReads {
+            inner: MockStorage::new(),
+            keys: std::rc::Rc::clone(&keys),
+        };
+        let mut engine = NostrEngine::new_with_storage(storage, test_limits(), test_now);
+        let (wallet, app, any) = (hex_key("wallet"), hex_key("app"), hex_key("any"));
+        let requests = Filter {
+            kinds: Some(vec![23194]),
+            p_tags: Some(vec![wallet]),
+            ..Default::default()
+        };
+        let responses = Filter {
+            kinds: Some(vec![23195, 13194]),
+            authors: Some(vec![app.clone()]),
+            ..Default::default()
+        };
+        let no_kinds = Filter {
+            p_tags: Some(vec![any.clone()]),
+            ..Default::default()
+        };
+
+        engine
+            .handle_req(1, "s".into(), vec![requests, responses, no_kinds])
+            .await;
+
+        assert_eq!(
+            *keys.borrow(),
+            vec![format!("info:{app}"), format!("info:{any}")]
+        );
+    });
+}
+
 fn info_req(sub_id: &str, filter: &serde_json::Value) -> ClientMessage {
     ClientMessage::from_json(&serde_json::json!(["REQ", sub_id, filter]).to_string()).unwrap()
 }

@@ -302,11 +302,18 @@ impl<S: Storage> NostrEngine<S> {
             )];
         }
 
-        // One read per wallet, however many filters name it. Each author has
-        // one cached event, so distinct keys never replay the same event.
+        // One read per wallet, however many filters name it, and none for a
+        // filter whose kinds rule out info events. Each author has one cached
+        // event, so distinct keys never replay the same event.
         let mut seen = HashSet::new();
         let pubkeys: Vec<String> = filters
             .iter()
+            .filter(|filter| {
+                filter
+                    .kinds
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.contains(&13194))
+            })
             .flat_map(Filter::pubkeys)
             .filter(|pk| seen.insert(pk.clone()))
             .collect();
