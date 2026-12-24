@@ -2,6 +2,7 @@ use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::event_id_of;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
+use super::write_budget::WriteBudget;
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage, Tag};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info};
@@ -50,6 +51,11 @@ impl<S: Storage> NostrEngine<S> {
             clock,
             refused_req: HashSet::new(),
         }
+    }
+
+    /// The daily write budget, which has to know whose frame comes next.
+    pub fn write_budget(&self) -> &WriteBudget<S> {
+        &self.registry.budget
     }
 
     /// Handles one NIP-01 text frame from `conn_id`: an `EVENT` is checked and
@@ -188,6 +194,7 @@ impl<S: Storage> NostrEngine<S> {
                     log_info!("info cached: pk={}", short(&event.pubkey, 8));
                 }
                 CacheOutcome::Superseded => return Ok(Vec::new()),
+                CacheOutcome::Refused(e) => return Err(e),
                 CacheOutcome::Failed => {
                     let reason = "could not save info event".to_string();
                     return Err(RelayError::Generic(reason));

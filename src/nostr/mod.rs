@@ -6,6 +6,7 @@
 //! - [`engine`]: relay state machine on top of the [`wallet_registry`]
 //! - [`wallet_registry`]: subscription registry with DO-storage persistence
 //! - [`wallet_info_cache`]: cached wallet info events, owned by the registry
+//! - [`write_budget`]: storage rows one client may write per day
 //! - [`error`], [`limits`]: shared error type and relay ceilings
 //!
 //! NIP-47 content is never decrypted here: the relay checks signatures and
@@ -20,6 +21,7 @@ pub mod nip_01;
 pub mod tag;
 pub mod wallet_info_cache;
 pub mod wallet_registry;
+pub mod write_budget;
 
 pub use error::{RelayError, Result, StorageError};
 pub use event::Event;

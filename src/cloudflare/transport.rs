@@ -253,6 +253,11 @@ impl DurableObject for CloudflareTransport {
                 return Ok(());
             };
 
+            let client = attachment_of(&websocket);
+            engine.write_budget().bill_to(
+                client.as_ref().and_then(|client| client.ip_tag.as_deref()),
+                client.as_ref().and_then(|client| client.asn),
+            );
             let responses = engine.handle_frame(connection_id, &text).await;
             self.process_responses(responses, &mut engine).await?;
 

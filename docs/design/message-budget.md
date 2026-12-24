@@ -32,5 +32,5 @@ else. Two smaller rules go with it:
   its window.
 
 Trade-off: the budget is per connection, and a client that reconnects starts a
-fresh one. That is delegated to the admission caps rather than adding
-per-address counters in storage, which would cost an operation per frame.
+fresh one. That is delegated to the admission caps. Storage writes have their
+own budget, which follows the address (see `write-budget.md`).

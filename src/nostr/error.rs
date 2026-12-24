@@ -31,6 +31,9 @@ pub enum RelayError {
     /// The request exceeds a configured relay limit.
     #[error("invalid: {0}")]
     LimitExceeded(String),
+    /// The client used up a budget and may try again later.
+    #[error("rate-limited: {0}")]
+    RateLimited(String),
     /// Anything not covered by the specific variants.
     #[error("error: {0}")]
     Generic(String),

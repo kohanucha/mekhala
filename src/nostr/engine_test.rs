@@ -2688,3 +2688,118 @@ fn test_terminated_connection_is_forgotten_as_refused() {
         assert!(engine.refused_req.is_empty());
     });
 }
+
+// ── daily write budget ──
+
+/// An engine whose client may write `rows` storage rows today.
+fn engine_with_budget(rows: u64) -> (NostrEngine<MockStorage>, StoredData) {
+    let limits = Limits {
+        max_daily_rows_per_ip: rows,
+        ..test_limits()
+    };
+    let storage = MockStorage::new();
+    let data = storage.data.clone();
+    let engine = NostrEngine::new_with_storage(storage, limits, test_now);
+    engine.write_budget().bill_to(Some("client"), None);
+    (engine, data)
+}
+
+fn nwc_responses_of(wallet: &str) -> Filter {
+    Filter {
+        kinds: Some(vec![23195]),
+        ..crate::common::test_helpers::authors_filter(wallet)
+    }
+}
+
+/// Subscribes `sub_id` to the events of `author`; returns the relay's answer.
+async fn req_author(
+    engine: &mut NostrEngine<MockStorage>,
+    sub_id: &str,
+    author: &str,
+) -> RelayMessage {
+    let author = crate::common::test_helpers::hex_key(author);
+    let filters = vec![nwc_responses_of(&author)];
+    let mut responses = engine.handle_req(1, sub_id.into(), filters).await;
+    responses.pop().expect("an answer").message
+}
+
+fn eose(sub_id: &str) -> RelayMessage {
+    RelayMessage::Eose(sub_id.into())
+}
+
+const SPENT: &str =
+    "rate-limited: daily write budget of this address is spent, it resets at 00:00 UTC";
+
+/// A `REQ` pays for `conn:` and each key it adds, written now and removed
+/// later, plus the row that saves the usage.
+#[test]
+fn test_req_is_charged_for_the_rows_it_adds() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_budget(16);
+        assert_eq!(req_author(&mut engine, "a", "a").await, eose("a")); // 5 rows
+        assert_eq!(req_author(&mut engine, "a", "a").await, eose("a")); // 3: no new key
+        assert_eq!(req_author(&mut engine, "b", "b").await, eose("b")); // 5
+
+        let refused = RelayMessage::Closed("c".into(), SPENT.into());
+        assert_eq!(req_author(&mut engine, "c", "c").await, refused);
+        assert_eq!(req_author(&mut engine, "b", "b").await, eose("b")); // 3, now spent
+        let refused = RelayMessage::Closed("b".into(), SPENT.into());
+        assert_eq!(req_author(&mut engine, "b", "b").await, refused);
+    });
+}
+
+/// A client over its budget still routes requests and can always clean up.
+#[test]
+fn test_spent_budget_keeps_routing_and_removal() {
+    futures::executor::block_on(async {
+        let (mut engine, data) = engine_with_budget(8);
+        let info = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        let wallet = info.pubkey.clone();
+        engine.route_verified_event(info).await.unwrap(); // 3 rows
+        let filters = vec![nwc_responses_of(&wallet)];
+        engine.handle_req(1, "app".into(), filters).await; // 5 rows, now spent
+
+        let response = signed_event(&wallet_sk(), 23195, vec![Tag::P("app".into(), vec![])], "x");
+        let routed = engine.route_verified_event(response).await.unwrap();
+        assert_eq!(routed.len(), 1, "an NWC event writes nothing, so it passes");
+
+        let deletion = signed_event(&wallet_sk(), 5, vec![], "");
+        engine.route_verified_event(deletion).await.unwrap();
+        assert!(!has_info(&mut engine, &wallet).await);
+
+        engine.process_close(1, "app".into()).await;
+        let left: Vec<String> = data.lock().unwrap().keys().cloned().collect();
+        assert_eq!(left, ["write_budget"], "nothing else is left behind");
+    });
+}
+
+/// A new info event is charged twice, one already cached not at all.
+#[test]
+fn test_info_event_is_charged_and_refused_over_budget() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_budget(3);
+        let first = signed_event(&wallet_sk(), 13194, vec![], "pay_invoice");
+        let other_key = crate::common::signing::key(7);
+        let second = signed_event(&other_key, 13194, vec![], "pay_invoice");
+        engine.route_verified_event(first.clone()).await.unwrap();
+
+        let refused = engine.route_verified_event(second.clone()).await;
+        assert_eq!(refused.unwrap_err().to_string(), SPENT);
+        assert!(!has_info(&mut engine, &second.pubkey).await);
+
+        engine.route_verified_event(first).await.unwrap();
+    });
+}
+
+/// A `REQ` refused by the budget is a refused `REQ`: the wallet is not asked
+/// to pay for a request whose response could not arrive.
+#[test]
+fn test_requests_are_refused_after_a_req_over_budget() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_budget(1);
+        let filter = serde_json::json!({"kinds": [23195], "authors": [hex("wallet")]});
+        assert!(!req(&mut engine, 1, filter).await);
+        let refusal = (false, UNANSWERABLE.to_string());
+        assert_eq!(send(&mut engine, 1, &nwc_request("pay")).await, refusal);
+    });
+}
