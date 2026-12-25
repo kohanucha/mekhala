@@ -70,7 +70,7 @@ impl Event {
     }
 
     /// Full relay-side validation: allowed kinds, required `p`/`e` tags for
-    /// NWC kinds, tag and content length against `limits`, the size of an
+    /// NWC kinds and at most one of each, tag and content length against `limits`, the size of an
     /// info event ([`MAX_INFO_EVENT_BYTES`]), timestamp window
     /// (±900 s / not older than one year), recomputed event ID, and Schnorr
     /// signature verification.
@@ -105,6 +105,15 @@ impl Event {
                 }
             }
             _ => {}
+        }
+        // NIP-47 names one wallet and one request; every extra one is a storage read.
+        if (23194..=23197).contains(&self.kind)
+            && (self.tags.iter().filter(|t| t.is_p()).count() > 1
+                || self.tags.iter().filter(|t| t.is_e()).count() > 1)
+        {
+            return Err(RelayError::LimitExceeded(
+                "NWC events take one p and one e tag".into(),
+            ));
         }
 
         if self.tags.len() > limits.max_event_tags {
