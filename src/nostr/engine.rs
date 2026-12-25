@@ -1,11 +1,13 @@
 use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::event_id_of;
 use super::quota_budget::QuotaBudget;
+use super::read_meter::ReadMeter;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage, Tag};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -33,7 +35,9 @@ impl EngineResponse {
 /// wallet-service info cache. Transport-agnostic — the Durable Object
 /// transport decodes WebSocket frames and feeds them in.
 pub struct NostrEngine<S: Storage> {
-    registry: WalletRegistry<S>,
+    registry: WalletRegistry<ReadMeter<S>>,
+    /// Rows read through the registry's storage, charged per frame.
+    rows_read: Rc<Cell<u64>>,
     limits: Limits,
     clock: fn() -> u64,
     /// Connections that had a `REQ` refused, in memory only. See
@@ -45,8 +49,11 @@ impl<S: Storage> NostrEngine<S> {
     /// Builds an engine over the given storage; `clock` supplies the current
     /// Unix time (injectable so tests can pin it).
     pub fn new_with_storage(storage: S, limits: Limits, clock: fn() -> u64) -> Self {
+        let rows_read = Rc::new(Cell::new(0));
+        let storage = ReadMeter::new(storage, Rc::clone(&rows_read));
         Self {
             registry: WalletRegistry::new(storage, limits, clock),
+            rows_read,
             limits,
             clock,
             refused_req: HashSet::new(),
@@ -54,7 +61,7 @@ impl<S: Storage> NostrEngine<S> {
     }
 
     /// The daily quota budget, which has to know whose frame comes next.
-    pub fn quota_budget(&self) -> &QuotaBudget<S> {
+    pub fn quota_budget(&self) -> &QuotaBudget<ReadMeter<S>> {
         &self.registry.budget
     }
 
@@ -64,8 +71,57 @@ impl<S: Storage> NostrEngine<S> {
     /// the relay does not apply, gets `CLOSED`. Any other frame that does not
     /// parse gets `OK false` when its event id can be read, and a `NOTICE`
     /// otherwise.
+    ///
+    /// A client whose quota share is spent has every frame but `CLOSE`
+    /// refused, and the rows a frame reads are charged to it once it is done.
     pub async fn handle_frame(&mut self, conn_id: u32, text: &str) -> Vec<EngineResponse> {
-        match ClientMessage::from_json(text) {
+        self.rows_read.set(0);
+        let message = ClientMessage::from_json(text);
+        let responses = match self.budget_refusal(conn_id, &message, text).await {
+            Some(refusal) => vec![refusal],
+            None => self.dispatch(conn_id, message, text).await,
+        };
+        self.registry
+            .budget
+            .charge_reads(self.rows_read.take())
+            .await;
+        responses
+    }
+
+    /// The answer to a frame from a client over its share, if it is. `CLOSE`
+    /// always runs: refusing it would keep the subscription stored.
+    async fn budget_refusal(
+        &mut self,
+        conn_id: u32,
+        message: &Result<ClientMessage, String>,
+        text: &str,
+    ) -> Option<EngineResponse> {
+        if matches!(message, Ok(ClientMessage::Close(_))) {
+            return None;
+        }
+        let reason = self.registry.budget.check().await.err()?.to_string();
+        log_info!("✗ conn={} frame refused: {}", conn_id, reason);
+        let refusal = match message {
+            Ok(ClientMessage::Req(sub_id, _) | ClientMessage::BadReq(sub_id, _)) => {
+                self.refused_req.insert(conn_id);
+                RelayMessage::Closed(sub_id.clone(), reason)
+            }
+            // An `EVENT`, or a frame that does not parse but names an event.
+            _ => match event_id_of(text) {
+                Some(id) => RelayMessage::Ok(id, false, reason),
+                None => RelayMessage::Notice(reason),
+            },
+        };
+        Some(EngineResponse::send(conn_id, refusal))
+    }
+
+    async fn dispatch(
+        &mut self,
+        conn_id: u32,
+        message: Result<ClientMessage, String>,
+        text: &str,
+    ) -> Vec<EngineResponse> {
+        match message {
             Ok(ClientMessage::Event(event)) => self.handle_event(conn_id, event).await,
             Ok(ClientMessage::Req(sub_id, filters)) => {
                 log_info!(

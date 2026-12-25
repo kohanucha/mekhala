@@ -79,6 +79,7 @@ const PRIVATE = [
   admission.testIdentityHeadersCannotBeForged,
   budget.testMessageBudget,
   budget.testDailyWriteBudget,
+  budget.testDailyReadBudget,
   sweeps.testOrphanedConnectionCleanup,
   sweeps.testAlarmRunsWithoutIdleSweep,
   authModes.testAuthModes,

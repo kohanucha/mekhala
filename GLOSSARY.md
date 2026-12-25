@@ -55,8 +55,11 @@ connects to the relay as an ordinary NWC client.
   limit of `0` admits everything.
 - **Quota budget** (`QuotaBudget`, `src/nostr/quota_budget.rs`): the share of
   the Free plan's daily quota one address or network may use per UTC day, in
-  units (a day is 10,000,000; a row written is 100). Saved with every charge
-  under the key `write_budget`, its name from before units.
+  units (a day is 10,000,000; a row written is 100, a row read 2). Saved under
+  the key `write_budget`, its name from before units, with every write charge;
+  what reads add in between is kept in the sockets' attachments (`unsaved`).
+- **Read meter** (`ReadMeter`, `src/nostr/read_meter.rs`): the storage wrapper
+  that counts the rows the engine reads, charged to the client of the frame.
 
 ## Architecture map
 

@@ -81,8 +81,9 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
 - `SUB_MAX_ROUTING_KEYS` - optional, default: 1000
 - `QUOTA_DAILY_PERCENT_PER_IP` - optional, default: 10, `0` disables: percent
   of the daily quota one client address may use per UTC day, up to 5 decimals
-  (see `docs/design/quota-budget.md`; today only writes are counted, 10 =
-  10,000 rows). Replaces `WRITE_DAILY_ROWS_PER_IP`, which is no longer read
+  (see `docs/design/quota-budget.md`; rows written and read are counted, a
+  row written is 100 units of 10,000,000 a day and a row read 2). Replaces
+  `WRITE_DAILY_ROWS_PER_IP`, which is no longer read
 - `QUOTA_DAILY_PERCENT_PER_ASN` - optional, default: 20, `0` disables: the same
   for one autonomous system. Replaces `WRITE_DAILY_ROWS_PER_ASN`
 - `EVENT_MAX_CONTENT_BYTES` - default: 98304 (96 KB, covers the 87,472-character NIP-44 ceiling)
@@ -111,7 +112,9 @@ Read the file before changing the behaviour it describes:
   author-only discovery.
 - `docs/design/message-budget.md`: the per-connection frame budget.
 - `docs/design/quota-budget.md`: the daily quota share per address and
-  network, in units of the day (draft; only writes are counted so far).
+  network, in units of the day (draft; writes and reads are counted, frames
+  not yet). Rows read are counted by `ReadMeter` around the engine's storage,
+  so a new read path is charged without a change there.
 - `docs/design/write-budget.md`: how writes are charged to that share. A new
   kind of client-triggered write has to be charged there.
 

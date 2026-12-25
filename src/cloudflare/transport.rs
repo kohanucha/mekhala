@@ -10,6 +10,7 @@ use crate::log_error;
 use crate::log_info;
 use crate::log_warn;
 use crate::nostr::engine::{EngineResponse, NostrEngine};
+use crate::nostr::quota_budget::FrameEnd;
 use crate::nostr::wallet_registry::Storage;
 use futures::lock::Mutex;
 use js_sys::{Object, Reflect};
@@ -193,6 +194,16 @@ impl DurableObject for CloudflareTransport {
             storage: state.storage(),
         };
         let engine = NostrEngine::new_with_storage(storage, config.limits, crate::util::now);
+        // After a hibernation, the attachments hold what memory lost.
+        for client in state.get_websockets().iter().filter_map(attachment_of) {
+            if client.unsaved > 0 {
+                engine.quota_budget().restore_unsaved(
+                    client.ip_tag.as_deref(),
+                    client.asn,
+                    client.unsaved,
+                );
+            }
+        }
 
         Self {
             config,
@@ -259,6 +270,7 @@ impl DurableObject for CloudflareTransport {
                 client.as_ref().and_then(|client| client.asn),
             );
             let responses = engine.handle_frame(connection_id, &text).await;
+            self.record_unsaved(&websocket, engine.quota_budget().end_frame());
             self.process_responses(responses, &mut engine).await?;
 
             Ok(())
@@ -399,6 +411,7 @@ impl CloudflareTransport {
             ip_tag: identity.ip_tag,
             asn: identity.asn,
             last_seen: now,
+            unsaved: 0,
         };
 
         let admission = admit(&existing, open, &candidate, &limits);
@@ -667,7 +680,39 @@ impl CloudflareTransport {
             return;
         };
         log_info!("- conn={} disconnected", id);
+        // No attachment will hold these units once the socket is gone.
+        if let Some(client) = attachment_of(ws).filter(|client| client.unsaved > 0) {
+            let budget = engine.quota_budget();
+            budget.bill_to(client.ip_tag.as_deref(), client.asn);
+            budget.save_for_close().await;
+            self.record_unsaved(ws, budget.end_frame());
+        }
         self.end_connection(&mut engine, id).await;
+    }
+
+    /// Keeps the units a frame left unsaved in its socket's attachment. After
+    /// a save, every attachment's units are counted and go back to 0.
+    fn record_unsaved(&self, ws: &WebSocket, end: FrameEnd) {
+        let Some(mut own) = attachment_of(ws) else {
+            return;
+        };
+        if end.saved {
+            for other in self.state.get_websockets() {
+                let Some(mut attachment) = attachment_of(&other) else {
+                    continue;
+                };
+                if attachment.unsaved > 0 && attachment.id != own.id {
+                    attachment.unsaved = 0;
+                    serialize(&other, &attachment);
+                }
+            }
+        }
+        let kept = if end.saved { 0 } else { own.unsaved };
+        let unsaved = kept.saturating_add(end.unsaved);
+        if unsaved != own.unsaved {
+            own.unsaved = unsaved;
+            serialize(ws, &own);
+        }
     }
 
     async fn process_responses(
@@ -701,6 +746,16 @@ impl CloudflareTransport {
             connections.insert_active(id, ws);
         }
         Ok(())
+    }
+}
+
+fn serialize(ws: &WebSocket, attachment: &Attachment) {
+    if let Err(e) = ws.serialize_attachment(attachment) {
+        log_warn!(
+            "serialize_attachment failed for conn={}: {}",
+            attachment.id,
+            e
+        );
     }
 }
 

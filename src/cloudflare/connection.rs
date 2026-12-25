@@ -22,6 +22,10 @@ pub struct Attachment {
     pub asn: Option<u32>,
     /// Unix seconds this attachment was last refreshed at.
     pub last_seen: u64,
+    /// Quota units this socket's frames used since the usage was last saved:
+    /// the part of the count a hibernation would otherwise erase.
+    #[serde(default)]
+    pub unsaved: u64,
 }
 
 impl Attachment {
