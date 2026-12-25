@@ -1,3 +1,4 @@
+use crate::nostr::quota_budget::DailyShare;
 use crate::nostr::Limits;
 use std::str::FromStr;
 use worker::Env;
@@ -101,18 +102,20 @@ fn read_limits(read: &impl Fn(&str) -> Option<String>, unparsed: &mut Vec<&'stat
             d.info_ttl_seconds,
             unparsed,
         ),
-        max_daily_rows_per_ip: parse_var(
+        daily_units_per_ip: parse_var(
             read,
-            "WRITE_DAILY_ROWS_PER_IP",
-            d.max_daily_rows_per_ip,
+            "QUOTA_DAILY_PERCENT_PER_IP",
+            DailyShare(d.daily_units_per_ip),
             unparsed,
-        ),
-        max_daily_rows_per_asn: parse_var(
+        )
+        .0,
+        daily_units_per_asn: parse_var(
             read,
-            "WRITE_DAILY_ROWS_PER_ASN",
-            d.max_daily_rows_per_asn,
+            "QUOTA_DAILY_PERCENT_PER_ASN",
+            DailyShare(d.daily_units_per_asn),
             unparsed,
-        ),
+        )
+        .0,
     }
 }
 

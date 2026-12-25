@@ -59,8 +59,8 @@ Configurable via `wrangler.toml` or environment variables:
 | `SUB_MAX_FILTERS` | `10` | Max filters in one `REQ` (NIP-11 `max_filters`). `0` refuses every `REQ`. |
 | `SUB_MAX_FILTER_VALUES` | `10` | Max values in one filter field (`ids`, `authors`, `kinds`, `#p`, `#e`). |
 | `SUB_MAX_ROUTING_KEYS` | `1000` | Max routing keys (`authors`/`#p`, `ids`, `#e` values) across all of a connection's subscriptions. |
-| `WRITE_DAILY_ROWS_PER_IP` | `10000` | Storage rows one client address may write per UTC day, removal included; past it a `REQ` or info event is refused as `rate-limited:`. An app whose `REQ` was refused gets its NWC requests refused too when no other subscription would receive the answer. `0` disables. |
-| `WRITE_DAILY_ROWS_PER_ASN` | `20000` | The same for one autonomous system; `0` disables. |
+| `QUOTA_DAILY_PERCENT_PER_IP` | `10` | Percent of the Free plan's daily quota one client address may use per UTC day, up to 5 decimals (`0.01`). Today only storage writes are counted: `10` is 10,000 rows, removal included. Past it a `REQ` or info event is refused as `rate-limited:`. An app whose `REQ` was refused gets its NWC requests refused too when no other subscription would receive the answer. `0` disables. Replaces `WRITE_DAILY_ROWS_PER_IP`, which is no longer read. |
+| `QUOTA_DAILY_PERCENT_PER_ASN` | `20` | The same for one autonomous system; `0` disables. Replaces `WRITE_DAILY_ROWS_PER_ASN`. |
 | `EVENT_MAX_TAGS` | `10` | Max tags on one event. |
 | `EVENT_MAX_CONTENT_BYTES` | `98304` | Max event `content` size in bytes. Covers the largest NIP-44 payload (87,472 base64 chars) plus the JSON envelope. |
 | `WALLET_INFO_CACHE_MAX_UNPINNED` | `1000` | Max cached wallet info events that no subscription waits on (each limited to 4 KiB); `0` disables. Events of wallets with a live subscription are kept regardless, one per subscription. |

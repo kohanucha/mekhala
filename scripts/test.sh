@@ -118,8 +118,8 @@ echo "Step 3: Starting local relay on port $PORT..."
     --var CONN_MAX_PER_ASN:0 \
     --var CONN_IDLE_TIMEOUT_SECONDS:0 \
     --var CONN_SWEEP_SECONDS:0 \
-    --var WRITE_DAILY_ROWS_PER_IP:0 \
-    --var WRITE_DAILY_ROWS_PER_ASN:0 \
+    --var QUOTA_DAILY_PERCENT_PER_IP:0 \
+    --var QUOTA_DAILY_PERCENT_PER_ASN:0 \
     --var LOG_INFO:1 \
     --var AUTH_RELAY_SECRET:test-secret > "$LOG_FILE" 2>&1 &
 WRANGLER_PID=$!

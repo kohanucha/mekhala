@@ -53,9 +53,10 @@ connects to the relay as an ordinary NWC client.
   Durable Object keeps one per connection, in memory, to budget inbound frames
   (`CONN_MAX_MESSAGES_PER_MINUTE`); a refused frame consumes no slot, and a
   limit of `0` admits everything.
-- **Write budget** (`WriteBudget`, `src/nostr/write_budget.rs`): the storage
-  rows one address or network may write per UTC day, saved with every charge
-  under the key `write_budget`.
+- **Quota budget** (`QuotaBudget`, `src/nostr/quota_budget.rs`): the share of
+  the Free plan's daily quota one address or network may use per UTC day, in
+  units (a day is 10,000,000; a row written is 100). Saved with every charge
+  under the key `write_budget`, its name from before units.
 
 ## Architecture map
 
