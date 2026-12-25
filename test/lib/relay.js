@@ -21,8 +21,8 @@ export const QUIET_LIMITS = {
   CONN_IDLE_TIMEOUT_SECONDS: 0,
   CONN_SWEEP_SECONDS: 0,
   CONN_EVICT_MIN_IDLE_SECONDS: 3600,
-  WRITE_DAILY_ROWS_PER_IP: 0,
-  WRITE_DAILY_ROWS_PER_ASN: 0,
+  QUOTA_DAILY_PERCENT_PER_IP: 0,
+  QUOTA_DAILY_PERCENT_PER_ASN: 0,
 };
 
 /** How long a relay may take to answer its first request, by default. */

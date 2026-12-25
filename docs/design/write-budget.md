@@ -1,15 +1,18 @@
 # Daily write budget
 
-How many storage rows one client may make the relay write per UTC day.
+How storage rows one client makes the relay write are charged to its daily
+quota share (`quota-budget.md`). A row written costs 100 units of a
+10,000,000-unit day, so the default shares are 10,000 rows per address and
+20,000 per network.
 
 The Free plan allows 100,000 rows written a day for the whole relay, deletes
 included; past that, storage operations fail for everyone until 00:00 UTC. A
 `REQ` with 400 new routing keys writes 801 rows with its removal, so inside
 its message budget one connection could use up the day in about a minute.
 
-`WriteBudget` (`src/nostr/write_budget.rs`) limits each client address
-(`WRITE_DAILY_ROWS_PER_IP`, default 10,000) and each network
-(`WRITE_DAILY_ROWS_PER_ASN`, default 20,000). The identity is the one on the
+`QuotaBudget` (`src/nostr/quota_budget.rs`) limits each client address
+(`QUOTA_DAILY_PERCENT_PER_IP`, default 10) and each network
+(`QUOTA_DAILY_PERCENT_PER_ASN`, default 20). The identity is the one on the
 socket's attachment (see `connection-admission.md`), so a reconnect does not
 start over.
 
@@ -46,6 +49,9 @@ client together: one row, paid by the charge. Memory alone would not do: the
 relay hibernates after about 10 s of silence and forgets it, so a client could
 start over by pausing (measured on local workerd). A save delayed by a timer
 would keep the Durable Object awake and billed for duration instead.
+
+The key holds units. A record saved in rows, before units, counts as empty,
+so the day of that deploy starts over.
 
 A save that fails refuses the charge with `error:` and keeps it counted in
 memory, so the next save includes it.

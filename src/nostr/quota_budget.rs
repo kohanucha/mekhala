@@ -1,5 +1,5 @@
-//! How many storage rows one client may write per day. See
-//! `docs/design/write-budget.md`.
+//! The share of the Free plan's daily quota one client may use. See
+//! `docs/design/quota-budget.md` and `docs/design/write-budget.md`.
 use super::wallet_registry::Storage;
 use super::{Limits, RelayError};
 use crate::{log_error, log_warn};
@@ -7,20 +7,65 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::str::FromStr;
 
 /// Where the day's usage is stored: one key for every client, so saving it
-/// writes one row.
+/// writes one row. Named before the budget counted more than writes.
 const USAGE_KEY: &str = "write_budget";
+
+/// Units in one percent of a day: a day is 10,000,000 units.
+const UNITS_PER_PERCENT: u64 = 100_000;
+
+/// A row written, deletes included: 100,000 a day.
+pub const ROW_WRITTEN_UNITS: u64 = 100;
+
+/// Decimal places a share may have: 0.00001% is one unit.
+const SHARE_DECIMALS: usize = 5;
+
+/// A share of the day, read from a percentage such as `10` or `0.01`, in
+/// units. Parsed as fixed point, so every unit is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyShare(pub u64);
+
+impl FromStr for DailyShare {
+    type Err = ();
+
+    fn from_str(percent: &str) -> Result<Self, ()> {
+        let (whole, fraction) = match percent.split_once('.') {
+            Some((_, "")) => return Err(()),
+            Some(parts) => parts,
+            None => (percent, ""),
+        };
+        // `u64::from_str` alone would take a leading `+`.
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        if whole.is_empty() || !digits(whole) || !digits(fraction) {
+            return Err(());
+        }
+        if fraction.len() > SHARE_DECIMALS {
+            return Err(());
+        }
+        let whole: u64 = whole.parse().map_err(|_| ())?;
+        let fraction: u64 = format!("{fraction:0<SHARE_DECIMALS$}")
+            .parse()
+            .map_err(|_| ())?;
+        whole
+            .checked_mul(UNITS_PER_PERCENT)
+            .and_then(|units| units.checked_add(fraction))
+            .map(DailyShare)
+            .ok_or(())
+    }
+}
 
 /// Cloudflare resets the Free plan's quota at 00:00 UTC, so a day here is a
 /// UTC day too.
 const SECONDS_PER_DAY: u64 = 86_400;
 
-/// Rows charged per account (`ip:<tag>`, `asn:<number>`) on one UTC day.
+/// Units charged per account (`ip:<tag>`, `asn:<number>`) on one UTC day.
+/// A record saved in rows, before units, does not parse and counts as empty.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Usage {
     day: u64,
-    rows: HashMap<String, u64>,
+    units: HashMap<String, u64>,
 }
 
 /// One thing a client is charged as, and its daily limit.
@@ -42,19 +87,19 @@ struct State {
     warned: HashSet<String>,
 }
 
-/// The daily write budget of every address and network.
+/// The daily quota share of every address and network.
 ///
 /// Usage is saved with every charge, in one row that the charge pays for: kept
 /// only in memory, it would be lost each time the relay hibernates, and a
 /// client could start over by pausing.
-pub struct WriteBudget<S: Storage> {
+pub struct QuotaBudget<S: Storage> {
     storage: Rc<S>,
     limits: Limits,
     clock: fn() -> u64,
     state: RefCell<State>,
 }
 
-impl<S: Storage> WriteBudget<S> {
+impl<S: Storage> QuotaBudget<S> {
     pub fn new(storage: Rc<S>, limits: Limits, clock: fn() -> u64) -> Self {
         Self {
             storage,
@@ -69,12 +114,12 @@ impl<S: Storage> WriteBudget<S> {
     pub fn bill_to(&self, ip_tag: Option<&str>, asn: Option<u32>) {
         let address = ip_tag.map(|tag| Account {
             key: format!("ip:{tag}"),
-            limit: self.limits.max_daily_rows_per_ip,
+            limit: self.limits.daily_units_per_ip,
             name: "address",
         });
         let network = asn.map(|asn| Account {
             key: format!("asn:{asn}"),
-            limit: self.limits.max_daily_rows_per_asn,
+            limit: self.limits.daily_units_per_asn,
             name: "network",
         });
         self.state.borrow_mut().accounts = address
@@ -84,25 +129,25 @@ impl<S: Storage> WriteBudget<S> {
             .collect();
     }
 
-    /// Charges `rows`, plus the row that saves the usage, to the client named
-    /// by [`Self::bill_to`], before they are written. A charge over the limit
-    /// counts nothing.
+    /// Charges `rows` written, plus the row that saves the usage, to the
+    /// client named by [`Self::bill_to`], before they are written. A charge
+    /// over the limit counts nothing.
     ///
     /// # Errors
     ///
     /// [`RelayError::RateLimited`] when an account would pass its limit, and
     /// [`RelayError::Generic`] when the stored usage cannot be read or saved.
-    pub async fn charge(&self, rows: u64) -> Result<(), RelayError> {
+    pub async fn charge_writes(&self, rows: u64) -> Result<(), RelayError> {
         if self.state.borrow().accounts.is_empty() {
             return Ok(());
         }
         self.load().await?;
-        self.count(rows.saturating_add(1))?;
+        self.count(rows.saturating_add(1).saturating_mul(ROW_WRITTEN_UNITS))?;
         self.save().await
     }
 
-    /// Counts `rows` in memory.
-    fn count(&self, rows: u64) -> Result<(), RelayError> {
+    /// Counts `units` in memory.
+    fn count(&self, units: u64) -> Result<(), RelayError> {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         let usage = state.usage.get_or_insert_default();
@@ -110,28 +155,28 @@ impl<S: Storage> WriteBudget<S> {
         if usage.day != day {
             *usage = Usage {
                 day,
-                rows: HashMap::new(),
+                units: HashMap::new(),
             };
             state.warned.clear();
         }
 
-        let used = |account: &Account| usage.rows.get(&account.key).copied().unwrap_or(0);
+        let used = |account: &Account| usage.units.get(&account.key).copied().unwrap_or(0);
         let spent = state
             .accounts
             .iter()
-            .find(|account| used(account).saturating_add(rows) > account.limit);
+            .find(|account| used(account).saturating_add(units) > account.limit);
         if let Some(Account { key, limit, name }) = spent {
             if state.warned.insert(key.clone()) {
-                log_warn!("daily write budget spent: {} (max {} rows)", key, limit);
+                log_warn!("daily quota share spent: {} (max {} units)", key, limit);
             }
             return Err(RelayError::RateLimited(format!(
-                "daily write budget of this {name} is spent, it resets at 00:00 UTC"
+                "daily quota share of this {name} is spent, it resets at 00:00 UTC"
             )));
         }
 
         for Account { key, .. } in &state.accounts {
-            let used = usage.rows.entry(key.clone()).or_default();
-            *used = used.saturating_add(rows);
+            let used = usage.units.entry(key.clone()).or_default();
+            *used = used.saturating_add(units);
         }
         Ok(())
     }
@@ -143,8 +188,8 @@ impl<S: Storage> WriteBudget<S> {
         }
         // Counting from zero instead would save over the real usage.
         let stored = self.storage.get(USAGE_KEY).await.map_err(|e| {
-            log_error!("write budget read failed: {}", e);
-            RelayError::Generic("could not read the write budget".to_string())
+            log_error!("quota budget read failed: {}", e);
+            RelayError::Generic("could not read the quota budget".to_string())
         })?;
         let usage = stored.and_then(|value| serde_json::from_value(value).ok());
         self.state.borrow_mut().usage = Some(usage.unwrap_or_default());
@@ -157,12 +202,12 @@ impl<S: Storage> WriteBudget<S> {
         let usage = serde_json::json!(self.state.borrow().usage);
         let entries = HashMap::from([(USAGE_KEY.to_string(), usage)]);
         self.storage.put_batch(entries).await.map_err(|e| {
-            log_error!("write budget save failed: {}", e);
-            RelayError::Generic("could not save the write budget".to_string())
+            log_error!("quota budget save failed: {}", e);
+            RelayError::Generic("could not save the quota budget".to_string())
         })
     }
 }
 
 #[cfg(test)]
-#[path = "write_budget_test.rs"]
-mod write_budget_test;
+#[path = "quota_budget_test.rs"]
+mod quota_budget_test;

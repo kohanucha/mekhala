@@ -79,11 +79,12 @@ Durable Object logs `<NAME>: not a number, using its default` when it starts.
 - `SUB_MAX_FILTERS` - optional, default: 10 (max filters per `REQ`, advertised
   as NIP-11 `max_filters`); `0` refuses every `REQ`, it does not disable the cap
 - `SUB_MAX_ROUTING_KEYS` - optional, default: 1000
-- `WRITE_DAILY_ROWS_PER_IP` - optional, default: 10000, `0` disables: storage
-  rows one client address may write per UTC day (see
-  `docs/design/write-budget.md`)
-- `WRITE_DAILY_ROWS_PER_ASN` - optional, default: 20000, `0` disables: the same
-  for one autonomous system
+- `QUOTA_DAILY_PERCENT_PER_IP` - optional, default: 10, `0` disables: percent
+  of the daily quota one client address may use per UTC day, up to 5 decimals
+  (see `docs/design/quota-budget.md`; today only writes are counted, 10 =
+  10,000 rows). Replaces `WRITE_DAILY_ROWS_PER_IP`, which is no longer read
+- `QUOTA_DAILY_PERCENT_PER_ASN` - optional, default: 20, `0` disables: the same
+  for one autonomous system. Replaces `WRITE_DAILY_ROWS_PER_ASN`
 - `EVENT_MAX_CONTENT_BYTES` - default: 98304 (96 KB, covers the 87,472-character NIP-44 ceiling)
 - `EVENT_MAX_TAGS` - optional, default: 10
 - `WALLET_INFO_CACHE_MAX_UNPINNED` - optional, default: 1000, `0` disables the cap:
@@ -109,8 +110,10 @@ Read the file before changing the behaviour it describes:
 - `docs/design/info-cache.md`: kind 13194 cache bounds, replacement rule,
   author-only discovery.
 - `docs/design/message-budget.md`: the per-connection frame budget.
-- `docs/design/write-budget.md`: the daily storage rows per address and
-  network. A new kind of client-triggered write has to be charged there.
+- `docs/design/quota-budget.md`: the daily quota share per address and
+  network, in units of the day (draft; only writes are counted so far).
+- `docs/design/write-budget.md`: how writes are charged to that share. A new
+  kind of client-triggered write has to be charged there.
 
 ## Common Gotchas
 

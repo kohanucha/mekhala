@@ -1,7 +1,7 @@
 //! Cached wallet info events (`kind` 13194): what is stored, what is evicted
 //! and what a NIP-09 deletion removes. See `docs/design/info-cache.md`.
+use super::quota_budget::QuotaBudget;
 use super::wallet_registry::{delete_all, Storage};
-use super::write_budget::WriteBudget;
 use super::{Event, Filter, Limits, RelayError, StorageError, Tag};
 use crate::util::short;
 use crate::{log_debug, log_error, log_info, log_warn};
@@ -66,7 +66,7 @@ struct CachedInfo {
 /// (ADR 0003). Pins come from `conn:<id>`, which every trim reads again.
 pub struct WalletInfoCache<S: Storage> {
     storage: Rc<S>,
-    budget: Rc<WriteBudget<S>>,
+    budget: Rc<QuotaBudget<S>>,
     limits: Limits,
     /// Current Unix time, injected so expiry is testable.
     clock: fn() -> u64,
@@ -87,7 +87,7 @@ pub struct WalletInfoCache<S: Storage> {
 impl<S: Storage> WalletInfoCache<S> {
     pub fn new(
         storage: Rc<S>,
-        budget: Rc<WriteBudget<S>>,
+        budget: Rc<QuotaBudget<S>>,
         limits: Limits,
         clock: fn() -> u64,
     ) -> Self {
@@ -196,7 +196,7 @@ impl<S: Storage> WalletInfoCache<S> {
         }
 
         // The event now, and its removal later.
-        if let Err(e) = self.budget.charge(2).await {
+        if let Err(e) = self.budget.charge_writes(2).await {
             return CacheOutcome::Refused(e);
         }
 

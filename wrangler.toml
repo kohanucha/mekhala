@@ -32,9 +32,9 @@ SUB_MAX_ROUTING_KEYS = "1000"
 EVENT_MAX_CONTENT_BYTES = "98304"
 EVENT_MAX_TAGS = "10"
 
-# WRITE: storage rows one client may write per UTC day
-WRITE_DAILY_ROWS_PER_IP = "10000"
-WRITE_DAILY_ROWS_PER_ASN = "20000"
+# QUOTA: percent of the Free plan's daily quota one client may use
+QUOTA_DAILY_PERCENT_PER_IP = "10"
+QUOTA_DAILY_PERCENT_PER_ASN = "20"
 
 # INFO: wallet info event cache
 WALLET_INFO_CACHE_MAX_UNPINNED = "1000"

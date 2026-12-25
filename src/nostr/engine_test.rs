@@ -2727,18 +2727,18 @@ fn test_terminated_connection_is_forgotten_as_refused() {
     });
 }
 
-// ── daily write budget ──
+// ── daily quota budget ──
 
 /// An engine whose client may write `rows` storage rows today.
 fn engine_with_budget(rows: u64) -> (NostrEngine<MockStorage>, StoredData) {
     let limits = Limits {
-        max_daily_rows_per_ip: rows,
+        daily_units_per_ip: rows * crate::nostr::quota_budget::ROW_WRITTEN_UNITS,
         ..test_limits()
     };
     let storage = MockStorage::new();
     let data = storage.data.clone();
     let engine = NostrEngine::new_with_storage(storage, limits, test_now);
-    engine.write_budget().bill_to(Some("client"), None);
+    engine.quota_budget().bill_to(Some("client"), None);
     (engine, data)
 }
 
@@ -2766,7 +2766,7 @@ fn eose(sub_id: &str) -> RelayMessage {
 }
 
 const SPENT: &str =
-    "rate-limited: daily write budget of this address is spent, it resets at 00:00 UTC";
+    "rate-limited: daily quota share of this address is spent, it resets at 00:00 UTC";
 
 /// A `REQ` pays for `conn:` and each key it adds, written now and removed
 /// later, plus the row that saves the usage.

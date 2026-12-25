@@ -1,8 +1,8 @@
 use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::event_id_of;
+use super::quota_budget::QuotaBudget;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
-use super::write_budget::WriteBudget;
 use super::{ClientMessage, Event, Filter, Limits, RelayError, RelayMessage, Tag};
 use crate::util::{short, LOG_TEXT_BYTES};
 use crate::{log_debug, log_error, log_info};
@@ -53,8 +53,8 @@ impl<S: Storage> NostrEngine<S> {
         }
     }
 
-    /// The daily write budget, which has to know whose frame comes next.
-    pub fn write_budget(&self) -> &WriteBudget<S> {
+    /// The daily quota budget, which has to know whose frame comes next.
+    pub fn quota_budget(&self) -> &QuotaBudget<S> {
         &self.registry.budget
     }
 

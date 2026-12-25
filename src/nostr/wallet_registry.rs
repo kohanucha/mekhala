@@ -3,8 +3,8 @@ use crate::log_error;
 use crate::log_info;
 use crate::log_warn;
 use crate::nostr::limits::{MAX_CONN_STATE_BYTES, MAX_DELIVERIES_PER_CONNECTION};
+use crate::nostr::quota_budget::QuotaBudget;
 use crate::nostr::wallet_info_cache::WalletInfoCache;
-use crate::nostr::write_budget::WriteBudget;
 use crate::nostr::{Event, Filter, Limits, StorageError};
 use crate::util::short;
 use async_trait::async_trait;
@@ -350,7 +350,7 @@ pub struct WalletRegistry<S: Storage> {
     /// Cached wallet info events.
     pub info: WalletInfoCache<S>,
     /// Rows each client may write per day, shared with `info`.
-    pub budget: Rc<WriteBudget<S>>,
+    pub budget: Rc<QuotaBudget<S>>,
 }
 
 impl<S: Storage> WalletRegistry<S> {
@@ -360,7 +360,7 @@ impl<S: Storage> WalletRegistry<S> {
     /// [`crate::util::now`](crate::util::now), tests pass `test_now`.
     pub fn new(storage: S, limits: Limits, clock: fn() -> u64) -> Self {
         let storage = Rc::new(storage);
-        let budget = Rc::new(WriteBudget::new(Rc::clone(&storage), limits, clock));
+        let budget = Rc::new(QuotaBudget::new(Rc::clone(&storage), limits, clock));
         Self {
             info: WalletInfoCache::new(Rc::clone(&storage), Rc::clone(&budget), limits, clock),
             budget,
@@ -385,7 +385,7 @@ impl<S: Storage> WalletRegistry<S> {
     /// (NIP-01), so it is allowed at the limit, and the connection is taken
     /// out of every `pk:`/`eid:`/`etag:` key that only the replaced filters
     /// used. [`RelayError::RateLimited`](crate::nostr::RelayError::RateLimited)
-    /// when the client's daily write budget is spent.
+    /// when the client's daily quota share is spent.
     pub async fn subscribe(
         &mut self,
         conn_id: u32,
@@ -432,7 +432,7 @@ impl<S: Storage> WalletRegistry<S> {
         // disconnect writes are paid for here, so cleaning up is never refused.
         let new_rows = after.difference(&before).count().saturating_add(1);
         let rows = u64::try_from(new_rows).unwrap_or(u64::MAX);
-        self.budget.charge(rows.saturating_mul(2)).await?;
+        self.budget.charge_writes(rows.saturating_mul(2)).await?;
 
         // Every key of this `REQ`, not only the new ones: sending the same
         // `REQ` again restores a membership that was lost.

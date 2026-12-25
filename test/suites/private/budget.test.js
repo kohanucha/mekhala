@@ -95,9 +95,10 @@ function reqNewAuthor(ws, subId) {
 }
 
 export async function testDailyWriteBudget() {
-  console.log("\n--- Testing the daily write budget across hibernation ---");
+  console.log("\n--- Testing the daily quota budget across hibernation ---");
 
-  const vars = { WRITE_DAILY_ROWS_PER_IP: 10 };
+  // 1,000 units: 10 rows written.
+  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.01 };
 
   // No secret: the Durable Object logs `public relay` each time it is built,
   // which is what shows that it slept.

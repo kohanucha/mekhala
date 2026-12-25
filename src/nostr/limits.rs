@@ -50,20 +50,19 @@ pub struct Limits {
     pub max_unpinned_info_events: usize,
     /// Age past which the next trim deletes an unpinned cached info event. `0` disables expiry.
     pub info_ttl_seconds: u64,
-    /// Storage rows one client address may write per UTC day. `0` disables
-    /// the limit.
-    pub max_daily_rows_per_ip: u64,
-    /// Storage rows one autonomous system may write per UTC day. `0` disables
-    /// the limit.
-    pub max_daily_rows_per_asn: u64,
+    /// Units of the daily quota (10,000,000 a day) one client address may
+    /// use per UTC day. `0` disables the limit.
+    pub daily_units_per_ip: u64,
+    /// The same for one autonomous system. `0` disables the limit.
+    pub daily_units_per_asn: u64,
 }
 
 impl Default for Limits {
     /// Conservative defaults used when no configuration is provided (96 KiB
     /// content, 100 subscriptions per connection, 10 values per filter field,
     /// 10 filters per `REQ`, 10 tags per event, 1000 routing keys per connection, 1000 cached info
-    /// events kept for 30 days, 10,000 rows written per address and 20,000 per
-    /// network a day). The content ceiling covers the largest
+    /// events kept for 30 days, 10% of the daily quota per address and 20% per
+    /// network). The content ceiling covers the largest
     /// NIP-44 payload (87,472 base64 characters) with room for the JSON
     /// envelope while staying inside the 128 KiB WebSocket message cap.
     fn default() -> Self {
@@ -76,8 +75,8 @@ impl Default for Limits {
             max_routing_keys_per_connection: 1_000,
             max_unpinned_info_events: 1_000,
             info_ttl_seconds: 2_592_000,
-            max_daily_rows_per_ip: 10_000,
-            max_daily_rows_per_asn: 20_000,
+            daily_units_per_ip: 1_000_000,
+            daily_units_per_asn: 2_000_000,
         }
     }
 }
