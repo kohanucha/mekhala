@@ -191,6 +191,38 @@ fn test_verify_kind_23195_missing_e_tag() {
 }
 
 #[test]
+fn test_verify_nwc_kinds_refuse_a_second_p_or_e_tag() {
+    let p = |seed: u8| Tag::P(format!("{seed:02x}").repeat(32), vec![]);
+    let e = |seed: u8| Tag::E(format!("{seed:02x}").repeat(32), vec![]);
+    let refused = Err(RelayError::LimitExceeded(
+        "NWC events take one p and one e tag".into(),
+    ));
+    for kind in [23194, 23195, 23196, 23197] {
+        let one_each = signed_event_at(&key(1), kind, vec![p(2), e(3)], "", NOW);
+        assert_eq!(
+            one_each.verify(NOW, &Limits::default()),
+            Ok(()),
+            "kind {kind}"
+        );
+        let two_p = signed_event_at(&key(1), kind, vec![p(2), p(4), e(3)], "", NOW);
+        assert_eq!(
+            two_p.verify(NOW, &Limits::default()),
+            refused,
+            "kind {kind}"
+        );
+        let two_e = signed_event_at(&key(1), kind, vec![p(2), e(3), e(5)], "", NOW);
+        assert_eq!(
+            two_e.verify(NOW, &Limits::default()),
+            refused,
+            "kind {kind}"
+        );
+    }
+    // Other kinds keep their tags: a deletion may name several events.
+    let deletion = signed_event_at(&key(1), 5, vec![p(2), p(4), e(3), e(5)], "", NOW);
+    assert_eq!(deletion.verify(NOW, &Limits::default()), Ok(()));
+}
+
+#[test]
 fn test_verify_kind_23196_with_p_tag_passes_kind_check() {
     let event = signed_event_at(
         &key(1),
