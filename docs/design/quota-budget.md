@@ -1,10 +1,11 @@
 # Daily quota budget (draft)
 
-**Status: draft, partly implemented.** The unit and the new names are in
-place (`QuotaBudget`, `src/nostr/quota_budget.rs`), with writes as the only
-thing charged (`write-budget.md`). Counting reads and frames, and the
-per-connection limit below, are not implemented yet. The decisions below are
-made; the open questions are not.
+**Status: draft, partly implemented.** In place (`QuotaBudget`,
+`src/nostr/quota_budget.rs`): the unit and the new names (#144), writes
+(`write-budget.md`), and rows read, with the refusal at the door and the
+count kept across hibernation (`ReadMeter`, `src/nostr/read_meter.rs`). Not
+implemented yet: the price of a frame and the per-connection limit below. The
+decisions below are made; the open questions are not.
 
 ## Why
 
@@ -58,11 +59,14 @@ to spend a whole quota.
   their rows and the later removal before anything is written (see
   `write-budget.md`). Cleaning up is never refused.
 - **Frames and reads: after.** Every admitted frame is checked at the door: if
-  the client's address or network is already over its share, the frame is
-  refused without parsing (`OK false` for an `EVENT`, `CLOSED` for a `REQ`,
-  `NOTICE` otherwise, each `rate-limited:`), except `CLOSE`, which always runs.
-  A frame that passes is charged 5 units plus 2 per row it read, when it is
-  done. The overshoot is at most one frame (the costliest `REQ` reads about
+  the client's address or network has used its share (at the limit counts),
+  the frame is refused before any work (`OK false` for an `EVENT`, `CLOSED`
+  for a `REQ`, `NOTICE` otherwise, each `rate-limited:`), except `CLOSE`,
+  which always runs. It is parsed only to name the event or subscription in
+  the answer. A frame that passes is charged 2 units per row it read, when it
+  is done (and, once frames are priced, 5 more). A key asked for counts as a
+  row read whether or not it is found: Cloudflare does not say whether a miss
+  is billed. A listing counts the rows it returns, at least one. The overshoot is at most one frame (the costliest `REQ` reads about
   600 rows, 1,200 units, 0.1% of an address's share).
 - **Reads are counted by a wrapper around `Storage`**, charged to the client
   named by `bill_to` while its frame is handled and to nobody otherwise, so
@@ -83,11 +87,14 @@ would write a row per frame. The draft:
    runs, baseline and per-frame write alternated twice): 100.2 and 100.9 µs a
    frame without, 101.9 and 103.9 with, so about 2 to 3 µs, inside the runs'
    own spread. Production CPU per frame is 0.1 to 5 ms.
-2. After a wake, the transport sums `unsaved` per address and network over the
-   live sockets and hands it to the budget with the stored usage.
+2. After a wake, the transport hands each live socket's `unsaved` to the
+   budget, which adds it per address and network to the stored usage. A relay
+   asleep across midnight counts what the attachments held as today's, which
+   only errs on the high side.
 3. The usage is saved (one row, charged 100 units): with every write charge
    (as today), when an account's unsaved units pass 50,000, and when a socket
-   with unsaved units closes. Saved sockets' attachments go back to 0.
+   with unsaved units closes (cleaning up is never refused). After a save, or
+   at midnight, every attachment's `unsaved` goes back to 0.
 
 A socket that disappears without a close event loses its unsaved units; the
 orphan sweep only knows its id. That is bounded by 50,000 units per socket.

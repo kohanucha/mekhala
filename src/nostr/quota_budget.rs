@@ -68,6 +68,13 @@ struct Usage {
     units: HashMap<String, u64>,
 }
 
+/// A row read: 5,000,000 a day.
+pub const ROW_READ_UNITS: u64 = 2;
+
+/// Unsaved units past which an account's usage is saved without waiting for
+/// a write: a socket that vanishes without a close event loses at most this.
+const SAVE_THRESHOLD_UNITS: u64 = 50_000;
+
 /// One thing a client is charged as, and its daily limit.
 struct Account {
     key: String,
@@ -85,13 +92,35 @@ struct State {
     /// Accounts already logged as over budget: one warning each, however many
     /// frames are refused.
     warned: HashSet<String>,
+    /// Units per account counted since the last save, the sockets' share of
+    /// which their attachments hold.
+    unsaved: HashMap<String, u64>,
+    /// Units restored from attachments, added to the usage once it is read.
+    restored: HashMap<String, u64>,
+    /// What the current frame added since the last save.
+    frame_unsaved: u64,
+    /// Whether every attachment's unsaved units are now saved (or of a past day).
+    saved: bool,
+}
+
+/// What a frame left for the transport to record on its socket.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FrameEnd {
+    /// Units this frame added that are not saved yet.
+    pub unsaved: u64,
+    /// Whether the usage was saved (or a new day began): every socket's
+    /// unsaved units are then counted and go back to 0.
+    pub saved: bool,
 }
 
 /// The daily quota share of every address and network.
 ///
-/// Usage is saved with every charge, in one row that the charge pays for: kept
-/// only in memory, it would be lost each time the relay hibernates, and a
-/// client could start over by pausing.
+/// Writes are charged before they happen and saved with the charge, in one
+/// row the charge pays for. Reads are known only once a frame is done, so
+/// they are counted after it and kept, until the next save, in the
+/// attachments of the sockets that caused them, which survive hibernation at
+/// no storage cost. Kept only in memory, usage would be lost each time the
+/// relay hibernates, and a client could start over by pausing.
 pub struct QuotaBudget<S: Storage> {
     storage: Rc<S>,
     limits: Limits,
@@ -112,6 +141,11 @@ impl<S: Storage> QuotaBudget<S> {
     /// Names the client that later charges belong to. A client with neither an
     /// address nor a network is not limited.
     pub fn bill_to(&self, ip_tag: Option<&str>, asn: Option<u32>) {
+        let accounts = self.accounts_of(ip_tag, asn);
+        self.state.borrow_mut().accounts = accounts;
+    }
+
+    fn accounts_of(&self, ip_tag: Option<&str>, asn: Option<u32>) -> Vec<Account> {
         let address = ip_tag.map(|tag| Account {
             key: format!("ip:{tag}"),
             limit: self.limits.daily_units_per_ip,
@@ -122,11 +156,36 @@ impl<S: Storage> QuotaBudget<S> {
             limit: self.limits.daily_units_per_asn,
             name: "network",
         });
-        self.state.borrow_mut().accounts = address
+        address
             .into_iter()
             .chain(network)
             .filter(|account| account.limit > 0)
-            .collect();
+            .collect()
+    }
+
+    /// Adds the unsaved units a socket's attachment carried across
+    /// hibernation, before the stored usage is read.
+    pub fn restore_unsaved(&self, ip_tag: Option<&str>, asn: Option<u32>, units: u64) {
+        let accounts = self.accounts_of(ip_tag, asn);
+        let mut state = self.state.borrow_mut();
+        for Account { key, .. } in accounts {
+            let restored = state.restored.entry(key).or_default();
+            *restored = restored.saturating_add(units);
+        }
+    }
+
+    /// Refuses the client's frame when an account already used its share.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::RateLimited`] when an account is spent, and
+    /// [`RelayError::Generic`] when the stored usage cannot be read.
+    pub async fn check(&self) -> Result<(), RelayError> {
+        if self.state.borrow().accounts.is_empty() {
+            return Ok(());
+        }
+        self.load().await?;
+        self.refuse_past(0)
     }
 
     /// Charges `rows` written, plus the row that saves the usage, to the
@@ -142,46 +201,114 @@ impl<S: Storage> QuotaBudget<S> {
             return Ok(());
         }
         self.load().await?;
-        self.count(rows.saturating_add(1).saturating_mul(ROW_WRITTEN_UNITS))?;
+        let units = rows.saturating_add(1).saturating_mul(ROW_WRITTEN_UNITS);
+        self.refuse_past(units)?;
+        self.add(units);
         self.save().await
     }
 
-    /// Counts `units` in memory.
-    fn count(&self, units: u64) -> Result<(), RelayError> {
-        let mut state = self.state.borrow_mut();
-        let state = &mut *state;
-        let usage = state.usage.get_or_insert_default();
-        let day = (self.clock)() / SECONDS_PER_DAY;
-        if usage.day != day {
-            *usage = Usage {
-                day,
-                units: HashMap::new(),
-            };
-            state.warned.clear();
+    /// Charges `rows` read by a frame that is done, so never refuses; an
+    /// account then past its share is refused from its next frame. Saves when
+    /// an account's unsaved units pass [`SAVE_THRESHOLD_UNITS`].
+    pub async fn charge_reads(&self, rows: u64) {
+        if rows == 0 || self.state.borrow().accounts.is_empty() {
+            return;
         }
-
-        let used = |account: &Account| usage.units.get(&account.key).copied().unwrap_or(0);
-        let spent = state
-            .accounts
-            .iter()
-            .find(|account| used(account).saturating_add(units) > account.limit);
-        if let Some(Account { key, limit, name }) = spent {
-            if state.warned.insert(key.clone()) {
-                log_warn!("daily quota share spent: {} (max {} units)", key, limit);
-            }
-            return Err(RelayError::RateLimited(format!(
-                "daily quota share of this {name} is spent, it resets at 00:00 UTC"
-            )));
+        if self.load().await.is_err() {
+            return;
         }
-
-        for Account { key, .. } in &state.accounts {
-            let used = usage.units.entry(key.clone()).or_default();
-            *used = used.saturating_add(units);
+        self.add(rows.saturating_mul(ROW_READ_UNITS));
+        let over = {
+            let state = self.state.borrow();
+            state.accounts.iter().any(|account| {
+                state.unsaved.get(&account.key).copied().unwrap_or(0) > SAVE_THRESHOLD_UNITS
+            })
+        };
+        if over {
+            self.add(ROW_WRITTEN_UNITS);
+            let _ = self.save().await;
         }
-        Ok(())
     }
 
-    /// Reads the stored usage once per wake.
+    /// Saves the usage for a socket that closes with unsaved units, which no
+    /// attachment would hold any more. Cleaning up is never refused.
+    pub async fn save_for_close(&self) {
+        if self.state.borrow().accounts.is_empty() || self.load().await.is_err() {
+            return;
+        }
+        self.add(ROW_WRITTEN_UNITS);
+        let _ = self.save().await;
+    }
+
+    /// What the frame left unsaved; starts the count for the next one.
+    pub fn end_frame(&self) -> FrameEnd {
+        let mut state = self.state.borrow_mut();
+        FrameEnd {
+            unsaved: std::mem::take(&mut state.frame_unsaved),
+            saved: std::mem::take(&mut state.saved),
+        }
+    }
+
+    /// Refuses when adding `units` would take an account past its limit
+    /// (with 0: when it is already at it).
+    fn refuse_past(&self, units: u64) -> Result<(), RelayError> {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        self.roll_day(state);
+        let usage = state.usage.get_or_insert_default();
+        let used = |account: &Account| usage.units.get(&account.key).copied().unwrap_or(0);
+        let spent = state.accounts.iter().find(|account| {
+            let after = used(account).saturating_add(units);
+            after > account.limit || (units == 0 && after >= account.limit)
+        });
+        let Some(Account { key, limit, name }) = spent else {
+            return Ok(());
+        };
+        if state.warned.insert(key.clone()) {
+            log_warn!("daily quota share spent: {} (max {} units)", key, limit);
+        }
+        Err(RelayError::RateLimited(format!(
+            "daily quota share of this {name} is spent, it resets at 00:00 UTC"
+        )))
+    }
+
+    /// Counts `units` in memory, as used and as not yet saved.
+    fn add(&self, units: u64) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        self.roll_day(state);
+        let usage = state.usage.get_or_insert_default();
+        for Account { key, .. } in &state.accounts {
+            for count in [
+                usage.units.entry(key.clone()).or_default(),
+                state.unsaved.entry(key.clone()).or_default(),
+            ] {
+                *count = count.saturating_add(units);
+            }
+        }
+        state.frame_unsaved = state.frame_unsaved.saturating_add(units);
+    }
+
+    /// Starts a new day at 00:00 UTC. Unsaved units of the past day are
+    /// dropped, so the attachments holding them are reset too.
+    fn roll_day(&self, state: &mut State) {
+        let day = (self.clock)() / SECONDS_PER_DAY;
+        let usage = state.usage.get_or_insert_default();
+        if usage.day == day {
+            return;
+        }
+        *usage = Usage {
+            day,
+            units: HashMap::new(),
+        };
+        state.warned.clear();
+        state.unsaved.clear();
+        state.frame_unsaved = 0;
+        state.saved = true;
+    }
+
+    /// Reads the stored usage once per wake, and adds what the attachments
+    /// carried.
     async fn load(&self) -> Result<(), RelayError> {
         if self.state.borrow().usage.is_some() {
             return Ok(());
@@ -191,8 +318,24 @@ impl<S: Storage> QuotaBudget<S> {
             log_error!("quota budget read failed: {}", e);
             RelayError::Generic("could not read the quota budget".to_string())
         })?;
-        let usage = stored.and_then(|value| serde_json::from_value(value).ok());
-        self.state.borrow_mut().usage = Some(usage.unwrap_or_default());
+        let today = (self.clock)() / SECONDS_PER_DAY;
+        let mut usage: Usage = stored
+            .and_then(|value| serde_json::from_value(value).ok())
+            .filter(|usage: &Usage| usage.day == today)
+            .unwrap_or(Usage {
+                day: today,
+                units: HashMap::new(),
+            });
+        // Counted as today's: a relay asleep across midnight may still hold
+        // some of yesterday's, which only errs on the high side.
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        for (key, units) in std::mem::take(&mut state.restored) {
+            let used = usage.units.entry(key.clone()).or_default();
+            *used = used.saturating_add(units);
+            state.unsaved.insert(key, units);
+        }
+        state.usage = Some(usage);
         Ok(())
     }
 
@@ -204,7 +347,12 @@ impl<S: Storage> QuotaBudget<S> {
         self.storage.put_batch(entries).await.map_err(|e| {
             log_error!("quota budget save failed: {}", e);
             RelayError::Generic("could not save the quota budget".to_string())
-        })
+        })?;
+        let mut state = self.state.borrow_mut();
+        state.unsaved.clear();
+        state.frame_unsaved = 0;
+        state.saved = true;
+        Ok(())
     }
 }
 

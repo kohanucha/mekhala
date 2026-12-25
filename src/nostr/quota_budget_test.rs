@@ -257,3 +257,162 @@ fn test_daily_share_reads_a_percentage_into_units() {
         assert_eq!(share(refused), Err(()), "{refused:?}");
     }
 }
+
+/// A budget of `units` per address, unlimited per network.
+fn budget_in_units(units: u64) -> QuotaBudget<MockStorage> {
+    let limits = Limits {
+        daily_units_per_ip: units,
+        daily_units_per_asn: 0,
+        ..test_limits()
+    };
+    let budget = QuotaBudget::new(Rc::new(MockStorage::new()), limits, test_now);
+    budget.bill_to(Some("a"), None);
+    budget
+}
+
+fn frame_end(unsaved: u64, saved: bool) -> FrameEnd {
+    FrameEnd { unsaved, saved }
+}
+
+/// Spent means at the limit, not only past it.
+#[test]
+fn test_check_refuses_from_the_limit_on() {
+    block_on(async {
+        let budget = budget_in_units(100);
+        assert_eq!(budget.check().await, Ok(()));
+        budget.charge_reads(49).await;
+        assert_eq!(budget.check().await, Ok(()), "98 units");
+        budget.charge_reads(1).await;
+        assert_eq!(budget.check().await, spent("address"), "100 units");
+        budget.charge_reads(1).await;
+        assert_eq!(budget.check().await, spent("address"), "past it");
+
+        budget.bill_to(Some("b"), None);
+        assert_eq!(budget.check().await, Ok(()));
+    });
+}
+
+#[test]
+fn test_reads_are_counted_unsaved_and_writes_save_them() {
+    block_on(async {
+        let budget = budget_in_units(1_000_000);
+        budget.charge_reads(13).await;
+        assert_eq!(budget.end_frame(), frame_end(26, false));
+        assert_eq!(budget.end_frame(), frame_end(0, false), "taken once");
+        assert!(budget.storage.data.lock().unwrap().is_empty());
+
+        budget.charge_reads(5).await;
+        budget.charge_writes(2).await.unwrap();
+        assert_eq!(budget.end_frame(), frame_end(0, true));
+        let budget = woken(&budget);
+        budget.bill_to(Some("a"), None);
+        budget.charge_reads(0).await;
+        budget.load().await.unwrap();
+        let used = budget.state.borrow().usage.as_ref().unwrap().units["ip:a"];
+        assert_eq!(used, 26 + 10 + 300, "reads saved with the write");
+    });
+}
+
+/// Without a write, an account's reads are saved once 50,000 units wait.
+#[test]
+fn test_reads_are_saved_past_the_threshold() {
+    block_on(async {
+        let budget = budget_of(CountingStorage::new(), 0, 0);
+        let budget = QuotaBudget::new(
+            Rc::clone(&budget.storage),
+            Limits {
+                daily_units_per_ip: 1_000_000,
+                ..test_limits()
+            },
+            test_now,
+        );
+        budget.bill_to(Some("a"), None);
+        budget.charge_reads(25_000).await;
+        assert_eq!(budget.end_frame(), frame_end(50_000, false));
+        assert!(budget.storage.put_sizes.borrow().is_empty());
+
+        budget.charge_reads(1).await;
+        assert_eq!(budget.end_frame(), frame_end(0, true));
+        assert_eq!(*budget.storage.put_sizes.borrow(), [1]);
+    });
+}
+
+/// What the attachments carried across a hibernation counts again, both as
+/// used and as still unsaved.
+#[test]
+fn test_restored_units_count_on_wake() {
+    block_on(async {
+        let budget = budget_in_units(1_000);
+        budget.charge_writes(4).await.unwrap(); // 500, saved
+
+        let budget = woken(&budget);
+        budget.restore_unsaved(Some("a"), None, 300);
+        budget.restore_unsaved(Some("a"), Some(9), 200);
+        budget.restore_unsaved(Some("b"), None, 900);
+        budget.bill_to(Some("a"), None);
+        assert_eq!(budget.check().await, spent("address"), "500 + 500");
+
+        budget.bill_to(Some("b"), None);
+        assert_eq!(budget.check().await, Ok(()), "900 of 1,000");
+        budget.charge_reads(50).await;
+        assert_eq!(budget.check().await, spent("address"));
+    });
+}
+
+/// A socket that closes with unsaved units has them saved: no attachment
+/// would carry them through the next hibernation.
+#[test]
+fn test_a_close_saves_what_no_attachment_will_hold() {
+    block_on(async {
+        let budget = budget_in_units(1_000);
+        budget.charge_reads(400).await; // 800
+        budget.save_for_close().await; // + 100 for the save
+        assert_eq!(budget.end_frame(), frame_end(0, true));
+
+        let budget = woken(&budget);
+        budget.bill_to(Some("a"), None);
+        assert_eq!(budget.check().await, Ok(()));
+        budget.charge_reads(50).await;
+        assert_eq!(budget.check().await, spent("address"), "900 + 100");
+    });
+}
+
+/// Units of yesterday are dropped at midnight, and the attachments holding
+/// them are told to start over.
+#[test]
+fn test_a_new_day_resets_the_unsaved_units() {
+    block_on(async {
+        set_test_time(LAST_SECOND);
+        let budget = budget_in_units(1_000);
+        budget.charge_reads(500).await;
+        assert_eq!(budget.check().await, spent("address"));
+        budget.end_frame();
+
+        set_test_time(LAST_SECOND + 1);
+        assert_eq!(budget.check().await, Ok(()));
+        assert_eq!(budget.end_frame(), frame_end(0, true));
+    });
+}
+
+/// A client without a limit, or whose usage cannot be read, saves nothing on
+/// close: there is nothing of its own to keep, and nothing to save over.
+#[test]
+fn test_a_close_saves_nothing_without_an_account_or_a_reading() {
+    block_on(async {
+        let budget = budget_of(CountingStorage::new(), 10, 0);
+        budget.bill_to(None, None);
+        budget.save_for_close().await;
+        assert_eq!(*budget.storage.put_sizes.borrow(), [0; 0]);
+
+        let fail_reads = Rc::new(std::cell::Cell::new(true));
+        let storage = ReadFailure {
+            inner: MockStorage::new(),
+            fail_reads: Rc::clone(&fail_reads),
+            prefix: "",
+        };
+        let budget = budget_of(storage, 10, 0);
+        budget.bill_to(Some("a"), None);
+        budget.save_for_close().await;
+        assert!(budget.storage.inner.data.lock().unwrap().is_empty());
+    });
+}

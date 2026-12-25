@@ -19,6 +19,7 @@ pub mod filter;
 pub mod limits;
 pub mod nip_01;
 pub mod quota_budget;
+pub mod read_meter;
 pub mod tag;
 pub mod wallet_info_cache;
 pub mod wallet_registry;

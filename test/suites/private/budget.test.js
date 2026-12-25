@@ -97,8 +97,8 @@ function reqNewAuthor(ws, subId) {
 export async function testDailyWriteBudget() {
   console.log("\n--- Testing the daily quota budget across hibernation ---");
 
-  // 1,000 units: 10 rows written.
-  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.01 };
+  // 1,050 units: 10 rows written, and the few rows each REQ reads.
+  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.0105 };
 
   // No secret: the Durable Object logs `public relay` each time it is built,
   // which is what shows that it slept.
@@ -145,5 +145,58 @@ export async function testDailyWriteBudget() {
     console.log("✅ The budget follows the address, not the connection.");
 
     for (const ws of [client, again, neighbour]) ws.close();
+  });
+}
+
+/** A deletion naming 10 pubkeys and events: 13 rows read, none written. */
+function sendDeletion(ws) {
+  const hex = () => getPublicKey(generateSecretKey());
+  const tags = [...Array(5)].flatMap(() => [["p", hex()], ["e", hex()]]);
+  const event = finalizeEvent({ kind: 5, created_at: now(), tags, content: "" }, generateSecretKey());
+  const ok = waitForMessage(ws, (msg) => msg[0] === "OK" && msg[1] === event.id, 5000, "OK for the deletion");
+  ws.send(JSON.stringify(["EVENT", event]));
+  return ok;
+}
+
+export async function testDailyReadBudget() {
+  console.log("\n--- Testing that rows read count across hibernation and a close ---");
+
+  // 50 units: a deletion reads 13 rows (26 units), the first of a wake one more.
+  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.0005 };
+
+  await withRelay({ port: PORTS.readBudget, vars, secret: null }, async ({ wsURL, log }) => {
+    const starts = () => log().split("public relay:").length - 1;
+    const slept = async (times) => {
+      const deadline = Date.now() + 10_000;
+      while (starts() < times && Date.now() < deadline) await wait(250);
+      check(starts() === times, `the relay should have started ${times} times, it started ${starts()}`);
+    };
+
+    // Nothing is saved: the socket's attachment carries the units.
+    const home = { "CF-Connecting-IP": "203.0.113.50" };
+    const client = await connect(wsURL, home);
+    check((await sendDeletion(client))[2] === true, "the first deletion is within the share");
+    await wait(17_000);
+    check((await sendDeletion(client))[2] === true, "the second deletion is within the share");
+    await slept(2);
+    const [, , accepted, reason] = await sendDeletion(client);
+    check(
+      !accepted && reason.startsWith("rate-limited: "),
+      `reads from before the sleep must count, got ${accepted} ${reason}`,
+    );
+    console.log("✅ Rows read before a hibernation counted after it.");
+
+    // A closed socket has no attachment left: its units are saved on close.
+    const away = { "CF-Connecting-IP": "203.0.113.51" };
+    const leaving = await connect(wsURL, away);
+    check((await sendDeletion(leaving))[2] === true, "a deletion within the share");
+    leaving.close();
+    await wait(17_000);
+    const back = await connect(wsURL, away);
+    const [, , again, why] = await sendDeletion(back);
+    check(!again && why.startsWith("rate-limited: "), `a close must save the units, got ${again} ${why}`);
+    console.log("✅ Rows read by a closed connection counted after a hibernation.");
+
+    for (const ws of [client, back]) ws.close();
   });
 }

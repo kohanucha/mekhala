@@ -2841,3 +2841,118 @@ fn test_requests_are_refused_after_a_req_over_budget() {
         assert_eq!(send(&mut engine, 1, &nwc_request("pay")).await, refusal);
     });
 }
+
+// ── rows read, charged per frame ──
+
+/// An engine whose client may use `units` of the day.
+fn engine_with_units(units: u64) -> (NostrEngine<MockStorage>, StoredData) {
+    let limits = Limits {
+        daily_units_per_ip: units,
+        ..test_limits()
+    };
+    let storage = MockStorage::new();
+    let data = storage.data.clone();
+    let engine = NostrEngine::new_with_storage(storage, limits, test_now);
+    engine.quota_budget().bill_to(Some("client"), None);
+    (engine, data)
+}
+
+/// A deletion naming 5 pubkeys and 5 events: 12 routing keys plus the
+/// author's `info:` key, none of which it writes.
+fn deletion_frame(seed: u8) -> String {
+    let tags = (0..5)
+        .flat_map(|i| {
+            [
+                Tag::P(hex_key(&format!("p{seed}{i}")), vec![]),
+                Tag::E(hex_key(&format!("e{seed}{i}")), vec![]),
+            ]
+        })
+        .collect();
+    let event = signed_event(&crate::common::signing::key(seed), 5, tags, "");
+    serde_json::json!(["EVENT", event]).to_string()
+}
+
+fn unsaved(units: u64) -> crate::nostr::quota_budget::FrameEnd {
+    crate::nostr::quota_budget::FrameEnd {
+        unsaved: units,
+        saved: false,
+    }
+}
+
+#[test]
+fn test_rows_a_frame_reads_are_charged_to_its_client() {
+    futures::executor::block_on(async {
+        let (mut engine, data) = engine_with_units(1_000_000);
+        engine.handle_frame(1, &deletion_frame(1)).await;
+        // 13 rows, and the stored usage read once per wake: 2 units a row.
+        assert_eq!(engine.quota_budget().end_frame(), unsaved(28));
+        engine.handle_frame(1, &deletion_frame(2)).await;
+        assert_eq!(engine.quota_budget().end_frame(), unsaved(26));
+        assert!(
+            data.lock().unwrap().is_empty(),
+            "reads are not saved one by one"
+        );
+
+        engine.quota_budget().bill_to(None, None);
+        engine.handle_frame(1, &deletion_frame(3)).await;
+        assert_eq!(engine.quota_budget().end_frame(), unsaved(0), "unlimited");
+    });
+}
+
+/// Reads between frames, such as the alarm's sweeps, are nobody's.
+#[test]
+fn test_sweep_reads_are_not_charged() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_units(1_000_000);
+        engine.handle_frame(1, &deletion_frame(1)).await;
+        engine.quota_budget().end_frame();
+        engine.run_maintenance(&HashSet::new(), 1, 0).await;
+        engine.handle_frame(1, &deletion_frame(2)).await;
+        assert_eq!(engine.quota_budget().end_frame(), unsaved(26));
+    });
+}
+
+/// Reads are charged once the frame is done, so a client passes its share by
+/// at most one frame; from the next, everything but `CLOSE` is refused.
+#[test]
+fn test_spent_share_refuses_every_frame_but_close() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_units(50);
+        engine.quota_budget().bill_to(None, None);
+        let wallet = hex_key("wallet");
+        engine
+            .handle_req(1, "kept".into(), vec![nwc_responses_of(&wallet)])
+            .await;
+        engine.quota_budget().bill_to(Some("client"), None);
+
+        engine.handle_frame(1, &deletion_frame(1)).await; // 28 units
+        let second = engine.handle_frame(1, &deletion_frame(2)).await; // 54
+        assert!(matches!(&second[0].message, RelayMessage::Ok(_, true, _)));
+
+        let event: Vec<serde_json::Value> = serde_json::from_str(&deletion_frame(3)).unwrap();
+        let id = event[1]["id"].as_str().unwrap().to_string();
+        let refused = engine.handle_frame(1, &deletion_frame(3)).await;
+        assert_eq!(
+            refused[0].message,
+            RelayMessage::Ok(id, false, SPENT.into())
+        );
+        let refused = engine
+            .handle_frame(
+                1,
+                &serde_json::json!(["REQ", "new", {"kinds": [23195]}]).to_string(),
+            )
+            .await;
+        assert_eq!(
+            refused[0].message,
+            RelayMessage::Closed("new".into(), SPENT.into())
+        );
+        assert!(engine.refused_req.contains(&1));
+        let refused = engine.handle_frame(1, "not json").await;
+        assert_eq!(refused[0].message, RelayMessage::Notice(SPENT.into()));
+
+        assert!(engine.has_subscriptions(1).await);
+        let closed = engine.handle_frame(1, r#"["CLOSE","kept"]"#).await;
+        assert_eq!(closed, []);
+        assert!(!engine.has_subscriptions(1).await, "CLOSE still runs");
+    });
+}

@@ -56,5 +56,5 @@ test/
   `closedWithin`, `waitForMessage`, `publish`, `query`, `waitForEose`,
   `closedReason`), `nostr.js` (`now`) and `ports.js`. Every private relay's
   port is in `PORTS`; a new scenario takes the next free one there, and
-  `scripts/test.sh` frees 8788–8813 before and after a run. The shared relay
+  `scripts/test.sh` frees 8788–8814 before and after a run. The shared relay
   `scripts/test.sh` starts also uses a fresh state directory.

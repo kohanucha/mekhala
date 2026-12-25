@@ -6,6 +6,7 @@ fn attachment(id: u32, ip_tag: Option<&str>, asn: Option<u32>) -> Attachment {
         ip_tag: ip_tag.map(str::to_string),
         asn,
         last_seen: 1_000,
+        unsaved: 0,
     }
 }
 
@@ -365,5 +366,26 @@ fn test_idle_candidates_keep_only_the_given_address() {
     assert_eq!(
         registry.idle_candidates(&attachments, 2_000, 10, None),
         vec![(1_000, 1), (1_000, 2), (1_000, 3)]
+    );
+}
+
+/// Sockets accepted before the field existed carry no unsaved units, and a
+/// refresh keeps the units a socket holds.
+#[test]
+fn test_unsaved_units_default_to_zero_and_survive_a_refresh() {
+    let old = serde_json::json!({"id": 3, "last_seen": 1_000});
+    let parsed: Attachment = serde_json::from_value(old).unwrap();
+    assert_eq!(parsed.unsaved, 0);
+
+    let holding = Attachment {
+        unsaved: 26,
+        ..parsed
+    };
+    let refreshed = holding.refreshed(1_030, 30).unwrap();
+    assert_eq!(refreshed.unsaved, 26);
+    let stored = serde_json::to_value(&refreshed).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Attachment>(stored).unwrap(),
+        refreshed
     );
 }
