@@ -137,6 +137,36 @@ Per address and day (1,000,000 units), from the measured costs:
 
 People behind one address share its share, as with the write budget.
 
+## How many apps one Hub can serve
+
+Measured on `wrangler dev` at 1d4ad04 (2026-12-26), default limits. Alby
+Hub keeps one socket with a `REQ` per app plus one legacy `REQ`, publishes
+an info event per app at start, and sends every app two notifications
+(23196 and 23197) per transaction. Its 23195 responses were not simulated,
+and no real Hub has confirmed these numbers yet.
+
+- **At most 99 apps per Hub socket:** the app `REQ`s plus the legacy one
+  must fit in `SUB_MAX_PER_CONN` (100).
+- **Per minute, not a limit in practice.** The limit is
+  `120 + 20 × (apps + 1)`, so about `10 + 70 / apps` transactions a minute
+  fit. Gaps of more than about 10 s let the relay hibernate, which starts a
+  new window.
+- **Per day, the real limit.** A notification costs 11 units (5 for the
+  frame and 3 rows read), so a transaction costs `22 × apps` and each Hub
+  start about `830 × apps`. At the default 10% share, an address gets about
+  `(1,000,000 − 830 × apps) / (22 × apps)` transactions a day:
+
+  | Apps | Transactions a day |
+  |---|---|
+  | 1 | about 45,000 |
+  | 10 | about 4,500 |
+  | 60 | about 720 |
+  | 100 | about 420 |
+
+  Every restart takes its start cost again. The share belongs to the
+  address, so anything else on that IP uses it too. Once it is spent, the
+  Hub is cut off until 00:00 UTC.
+
 ## Decisions (2026-12-25)
 
 1. **A frame is priced at 20:1 (5 units),** the only rule Cloudflare
