@@ -26,6 +26,22 @@ pub struct Attachment {
     /// the part of the count a hibernation would otherwise erase.
     #[serde(default)]
     pub unsaved: u64,
+    /// Subscriptions the connection holds, which raise its message limit.
+    #[serde(default)]
+    pub subscriptions: u32,
+}
+
+/// Frames a minute each subscription adds to a connection's message limit:
+/// a wallet's apps each send their own traffic.
+const MESSAGES_PER_SUBSCRIPTION: u32 = 20;
+
+/// The per-minute message limit of a connection holding `subscriptions`;
+/// a `base` of 0 leaves it disabled.
+pub fn message_limit(base: u32, subscriptions: u32) -> u32 {
+    if base == 0 {
+        return 0;
+    }
+    base.saturating_add(subscriptions.saturating_mul(MESSAGES_PER_SUBSCRIPTION))
 }
 
 impl Attachment {

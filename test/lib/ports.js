@@ -25,4 +25,5 @@ export const PORTS = {
   addressReclaim: 8812,
   writeBudget: 8813,
   readBudget: 8814,
+  messageLimit: 8815,
 };

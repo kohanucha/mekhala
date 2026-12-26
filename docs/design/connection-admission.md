@@ -2,17 +2,20 @@
 
 How the relay decides which WebSocket upgrades it accepts, and how it removes connections that are idle or gone.
 
-Every WebSocket upgrade passes three gates in
+Every WebSocket upgrade passes four gates in
 `CloudflareTransport::accept_new_connection`, in this order:
 
 1. `CONN_MAX_PER_ASN` — connections sharing one autonomous system.
-2. `CONN_MAX_PER_IP` — connections sharing one address tag. An IPv6 tag covers
+2. The daily quota share: an address or network that has used it gets 429
+   (503 when the usage cannot be read), before it may close an idle
+   connection of its own (see `quota-budget.md`).
+3. `CONN_MAX_PER_IP` — connections sharing one address tag. An IPv6 tag covers
    the /64, since one client can use every address in it. On reaching it, the
    longest-idle connection **of that address** that holds no subscription is
    closed, once idle for 2 s; with none the upgrade gets 429. Alby Go opens a
    connection on every wallet switch and leaves the old one open, so refusing
    locked the user out until the idle sweep ran.
-3. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
+4. `CONN_MAX_TOTAL` — the relay total. On reaching it, the longest-idle
    connection **that holds no subscription** is closed to free a slot (only
    when it has been idle at least `CONN_EVICT_MIN_IDLE_SECONDS`); with no such
    connection the upgrade gets 429. A connection whose stored state cannot be

@@ -7,6 +7,7 @@ fn attachment(id: u32, ip_tag: Option<&str>, asn: Option<u32>) -> Attachment {
         asn,
         last_seen: 1_000,
         unsaved: 0,
+        subscriptions: 0,
     }
 }
 
@@ -388,4 +389,15 @@ fn test_unsaved_units_default_to_zero_and_survive_a_refresh() {
         serde_json::from_value::<Attachment>(stored).unwrap(),
         refreshed
     );
+}
+
+/// Each subscription adds 20 frames a minute; a base of 0 stays disabled.
+#[test]
+fn test_message_limit_grows_with_subscriptions() {
+    assert_eq!(message_limit(120, 0), 120);
+    assert_eq!(message_limit(120, 10), 320);
+    assert_eq!(message_limit(120, 100), 2_120);
+    assert_eq!(message_limit(0, 10), 0);
+    assert_eq!(message_limit(u32::MAX, 1), u32::MAX);
+    assert_eq!(message_limit(1, u32::MAX), u32::MAX);
 }

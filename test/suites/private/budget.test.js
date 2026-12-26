@@ -97,8 +97,9 @@ function reqNewAuthor(ws, subId) {
 export async function testDailyWriteBudget() {
   console.log("\n--- Testing the daily quota budget across hibernation ---");
 
-  // 1,050 units: 10 rows written, and the few rows each REQ reads.
-  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.0105 };
+  // 1,200 units: 10 rows written, the frames and the few rows each REQ
+  // reads, and room for one REQ more to be refused without spending it all.
+  const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.012 };
 
   // No secret: the Durable Object logs `public relay` each time it is built,
   // which is what shows that it slept.
@@ -161,7 +162,8 @@ function sendDeletion(ws) {
 export async function testDailyReadBudget() {
   console.log("\n--- Testing that rows read count across hibernation and a close ---");
 
-  // 50 units: a deletion reads 13 rows (26 units), the first of a wake one more.
+  // 50 units: a deletion is 5 units and 13 rows read (31), the first of a
+  // wake reads one more.
   const vars = { QUOTA_DAILY_PERCENT_PER_IP: 0.0005 };
 
   await withRelay({ port: PORTS.readBudget, vars, secret: null }, async ({ wsURL, log }) => {
@@ -186,17 +188,46 @@ export async function testDailyReadBudget() {
     );
     console.log("✅ Rows read before a hibernation counted after it.");
 
+    // Refusing frame by frame would still spend a request on each.
+    check(await closedWithin(client, 5000), "a spent client's socket must be closed");
+    check(await refused(wsURL, home), "a spent address must be refused at connect");
+    console.log("✅ A spent client was disconnected and refused a new connection.");
+
     // A closed socket has no attachment left: its units are saved on close.
     const away = { "CF-Connecting-IP": "203.0.113.51" };
     const leaving = await connect(wsURL, away);
     check((await sendDeletion(leaving))[2] === true, "a deletion within the share");
     leaving.close();
     await wait(17_000);
-    const back = await connect(wsURL, away);
-    const [, , again, why] = await sendDeletion(back);
-    check(!again && why.startsWith("rate-limited: "), `a close must save the units, got ${again} ${why}`);
+    check(await refused(wsURL, away), "a close must save the units");
+    await slept(3);
     console.log("✅ Rows read by a closed connection counted after a hibernation.");
+  });
+}
 
-    for (const ws of [client, back]) ws.close();
+export async function testMessageLimitFollowsSubscriptions() {
+  console.log("\n--- Testing that the message limit grows with subscriptions ---");
+
+  // 6 frames a minute, and 20 more for each subscription.
+  const vars = { CONN_MAX_MESSAGES_PER_MINUTE: 6 };
+
+  await withRelay({ port: PORTS.messageLimit, vars, secret: null }, async ({ wsURL, log }) => {
+    const client = await connect(wsURL);
+    client.send(JSON.stringify(["REQ", "wallet", WALLET_FILTER]));
+    await waitForEose(client, "wallet");
+
+    // After a hibernation the count comes from the socket's attachment.
+    await wait(17_000);
+    for (let i = 0; i < 26; i += 1) {
+      client.send(JSON.stringify(["CLOSE", `missing-${i}`]));
+    }
+    const deadline = Date.now() + 10_000;
+    const starts = () => log().split("public relay:").length - 1;
+    while (starts() < 2 && Date.now() < deadline) await wait(250);
+    check(starts() === 2, `the relay should have slept once, it started ${starts()} times`);
+    check(client.readyState === WebSocket.OPEN, "26 frames are within 6 + 20 for one subscription");
+    client.send(JSON.stringify(["CLOSE", "one-too-many"]));
+    check(await closedWithin(client, 5000), "the 27th frame of the minute must close the socket");
+    console.log("✅ A subscription raised the message limit, across a hibernation.");
   });
 }

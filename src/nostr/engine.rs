@@ -1,6 +1,6 @@
 use super::limits::MAX_SUB_ID_LENGTH;
 use super::nip_01::event_id_of;
-use super::quota_budget::QuotaBudget;
+use super::quota_budget::{FrameEnd, QuotaBudget};
 use super::read_meter::ReadMeter;
 use super::wallet_info_cache::CacheOutcome;
 use super::wallet_registry::{Storage, WalletRegistry};
@@ -43,6 +43,19 @@ pub struct NostrEngine<S: Storage> {
     /// Connections that had a `REQ` refused, in memory only. See
     /// [`Self::would_miss_response`].
     refused_req: HashSet<u32>,
+    /// What the frame being handled leaves for the transport.
+    frame: FrameOutcome,
+}
+
+/// What a frame leaves for the transport to act on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FrameOutcome {
+    /// Units to keep in the socket's attachment.
+    pub budget: FrameEnd,
+    /// The client's quota share is spent: its socket is to be closed.
+    pub spent: bool,
+    /// The connection's subscriptions, after a `REQ` or `CLOSE` changed them.
+    pub subscriptions: Option<u32>,
 }
 
 impl<S: Storage> NostrEngine<S> {
@@ -57,6 +70,15 @@ impl<S: Storage> NostrEngine<S> {
             limits,
             clock,
             refused_req: HashSet::new(),
+            frame: FrameOutcome::default(),
+        }
+    }
+
+    /// What the last frame left for the transport.
+    pub fn end_frame(&mut self) -> FrameOutcome {
+        FrameOutcome {
+            budget: self.registry.budget.end_frame(),
+            ..std::mem::take(&mut self.frame)
         }
     }
 
@@ -76,14 +98,25 @@ impl<S: Storage> NostrEngine<S> {
     /// refused, and the rows a frame reads are charged to it once it is done.
     pub async fn handle_frame(&mut self, conn_id: u32, text: &str) -> Vec<EngineResponse> {
         self.rows_read.set(0);
+        self.frame = FrameOutcome::default();
         let message = ClientMessage::from_json(text);
-        let responses = match self.budget_refusal(conn_id, &message, text).await {
+        let changes_subscriptions = matches!(
+            message,
+            Ok(ClientMessage::Req(..) | ClientMessage::Close(_))
+        );
+        let refusal = self.budget_refusal(conn_id, &message, text).await;
+        let refused = refusal.is_some();
+        let responses = match refusal {
             Some(refusal) => vec![refusal],
             None => self.dispatch(conn_id, message, text).await,
         };
+        if changes_subscriptions && !refused {
+            let count = self.registry.subscription_count(conn_id);
+            self.frame.subscriptions = Some(u32::try_from(count).unwrap_or(u32::MAX));
+        }
         self.registry
             .budget
-            .charge_reads(self.rows_read.take())
+            .charge_frame(self.rows_read.take())
             .await;
         responses
     }
@@ -99,7 +132,9 @@ impl<S: Storage> NostrEngine<S> {
         if matches!(message, Ok(ClientMessage::Close(_))) {
             return None;
         }
-        let reason = self.registry.budget.check().await.err()?.to_string();
+        let error = self.registry.budget.check().await.err()?;
+        self.frame.spent = matches!(error, RelayError::RateLimited(_));
+        let reason = error.to_string();
         log_info!("✗ conn={} frame refused: {}", conn_id, reason);
         let refusal = match message {
             Ok(ClientMessage::Req(sub_id, _) | ClientMessage::BadReq(sub_id, _)) => {

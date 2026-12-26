@@ -29,11 +29,14 @@ export async function testInfoLogsOffByDefault() {
     let answers = 0;
     ws.on("message", () => (answers += 1));
     frames.forEach((frame) => ws.send(frame));
+    // The subscription raised the budget by 20: spend those on frames that
+    // get no answer.
+    for (let i = 0; i < 20; i += 1) ws.send(JSON.stringify(["CLOSE", `filler-${i}`]));
     // One frame over the budget, for a warning after the others: once it is in
     // the log their lines would be too, since one Durable Object writes them
     // in order.
     ws.send("over the budget");
-    const warning = `exceeded ${frames.length} messages in a window`;
+    const warning = `exceeded ${frames.length + 20} messages in a window`;
     const deadline = Date.now() + 10_000;
     while (!log().includes(warning) && Date.now() < deadline) {
       await wait(250);

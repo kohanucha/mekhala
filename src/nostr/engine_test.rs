@@ -2884,10 +2884,10 @@ fn test_rows_a_frame_reads_are_charged_to_its_client() {
     futures::executor::block_on(async {
         let (mut engine, data) = engine_with_units(1_000_000);
         engine.handle_frame(1, &deletion_frame(1)).await;
-        // 13 rows, and the stored usage read once per wake: 2 units a row.
-        assert_eq!(engine.quota_budget().end_frame(), unsaved(28));
+        // 5 for the frame and 2 a row: 13 rows, and the usage read once a wake.
+        assert_eq!(engine.end_frame().budget, unsaved(33));
         engine.handle_frame(1, &deletion_frame(2)).await;
-        assert_eq!(engine.quota_budget().end_frame(), unsaved(26));
+        assert_eq!(engine.end_frame().budget, unsaved(31));
         assert!(
             data.lock().unwrap().is_empty(),
             "reads are not saved one by one"
@@ -2895,7 +2895,7 @@ fn test_rows_a_frame_reads_are_charged_to_its_client() {
 
         engine.quota_budget().bill_to(None, None);
         engine.handle_frame(1, &deletion_frame(3)).await;
-        assert_eq!(engine.quota_budget().end_frame(), unsaved(0), "unlimited");
+        assert_eq!(engine.end_frame().budget, unsaved(0), "unlimited");
     });
 }
 
@@ -2908,7 +2908,7 @@ fn test_sweep_reads_are_not_charged() {
         engine.quota_budget().end_frame();
         engine.run_maintenance(&HashSet::new(), 1, 0).await;
         engine.handle_frame(1, &deletion_frame(2)).await;
-        assert_eq!(engine.quota_budget().end_frame(), unsaved(26));
+        assert_eq!(engine.end_frame().budget, unsaved(31));
     });
 }
 
@@ -2925,9 +2925,10 @@ fn test_spent_share_refuses_every_frame_but_close() {
             .await;
         engine.quota_budget().bill_to(Some("client"), None);
 
-        engine.handle_frame(1, &deletion_frame(1)).await; // 28 units
-        let second = engine.handle_frame(1, &deletion_frame(2)).await; // 54
+        engine.handle_frame(1, &deletion_frame(1)).await; // 33 units
+        let second = engine.handle_frame(1, &deletion_frame(2)).await; // 64
         assert!(matches!(&second[0].message, RelayMessage::Ok(_, true, _)));
+        assert!(!engine.end_frame().spent, "past the share only from now on");
 
         let event: Vec<serde_json::Value> = serde_json::from_str(&deletion_frame(3)).unwrap();
         let id = event[1]["id"].as_str().unwrap().to_string();
@@ -2936,6 +2937,7 @@ fn test_spent_share_refuses_every_frame_but_close() {
             refused[0].message,
             RelayMessage::Ok(id, false, SPENT.into())
         );
+        assert!(engine.end_frame().spent, "the socket is to be closed");
         let refused = engine
             .handle_frame(
                 1,
@@ -2953,6 +2955,53 @@ fn test_spent_share_refuses_every_frame_but_close() {
         assert!(engine.has_subscriptions(1).await);
         let closed = engine.handle_frame(1, r#"["CLOSE","kept"]"#).await;
         assert_eq!(closed, []);
+        assert!(!engine.end_frame().spent);
         assert!(!engine.has_subscriptions(1).await, "CLOSE still runs");
+    });
+}
+
+/// A usage that cannot be read refuses the frame but spends nothing: the
+/// socket stays open for when storage answers again.
+#[test]
+fn test_unreadable_usage_refuses_without_closing() {
+    futures::executor::block_on(async {
+        let fail_reads = std::rc::Rc::new(std::cell::Cell::new(true));
+        let storage = crate::common::storage_doubles::ReadFailure {
+            inner: MockStorage::new(),
+            fail_reads: std::rc::Rc::clone(&fail_reads),
+            prefix: "write_budget",
+        };
+        let limits = Limits {
+            daily_units_per_ip: 1_000,
+            ..test_limits()
+        };
+        let mut engine = NostrEngine::new_with_storage(storage, limits, test_now);
+        engine.quota_budget().bill_to(Some("client"), None);
+        let refused = engine.handle_frame(1, "not json").await;
+        assert!(
+            matches!(&refused[0].message, RelayMessage::Notice(reason) if !reason.starts_with("rate-limited"))
+        );
+        assert!(!engine.end_frame().spent);
+    });
+}
+
+/// The transport keeps the count in the attachment, so it is reported only
+/// by the frames that change it and load the connection's state.
+#[test]
+fn test_frames_that_change_subscriptions_report_their_count() {
+    futures::executor::block_on(async {
+        let (mut engine, _) = engine_with_units(0);
+        let req = |sub: &str, wallet: &str| {
+            serde_json::json!(["REQ", sub, nwc_responses_of(&hex_key(wallet))]).to_string()
+        };
+        engine.handle_frame(1, &req("a", "w1")).await;
+        assert_eq!(engine.end_frame().subscriptions, Some(1));
+        engine.handle_frame(1, &req("b", "w2")).await;
+        assert_eq!(engine.end_frame().subscriptions, Some(2));
+        engine.handle_frame(1, &deletion_frame(1)).await;
+        assert_eq!(engine.end_frame().subscriptions, None);
+        engine.handle_frame(1, r#"["CLOSE","a"]"#).await;
+        assert_eq!(engine.end_frame().subscriptions, Some(1));
+        assert_eq!(engine.end_frame().subscriptions, None, "taken once");
     });
 }
