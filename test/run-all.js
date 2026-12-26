@@ -80,6 +80,7 @@ const PRIVATE = [
   budget.testMessageBudget,
   budget.testDailyWriteBudget,
   budget.testDailyReadBudget,
+  budget.testMessageLimitFollowsSubscriptions,
   sweeps.testOrphanedConnectionCleanup,
   sweeps.testAlarmRunsWithoutIdleSweep,
   authModes.testAuthModes,

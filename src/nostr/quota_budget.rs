@@ -71,6 +71,10 @@ struct Usage {
 /// A row read: 5,000,000 a day.
 pub const ROW_READ_UNITS: u64 = 2;
 
+/// A frame: Cloudflare bills 20 WebSocket messages as one of the 100,000
+/// requests a day.
+pub const FRAME_UNITS: u64 = 5;
+
 /// Unsaved units past which an account's usage is saved without waiting for
 /// a write: a socket that vanishes without a close event loses at most this.
 const SAVE_THRESHOLD_UNITS: u64 = 50_000;
@@ -207,17 +211,17 @@ impl<S: Storage> QuotaBudget<S> {
         self.save().await
     }
 
-    /// Charges `rows` read by a frame that is done, so never refuses; an
-    /// account then past its share is refused from its next frame. Saves when
-    /// an account's unsaved units pass [`SAVE_THRESHOLD_UNITS`].
-    pub async fn charge_reads(&self, rows: u64) {
-        if rows == 0 || self.state.borrow().accounts.is_empty() {
+    /// Charges a frame that is done and the `rows` it read, so never refuses;
+    /// an account then past its share is refused from its next frame. Saves
+    /// when an account's unsaved units pass [`SAVE_THRESHOLD_UNITS`].
+    pub async fn charge_frame(&self, rows: u64) {
+        if self.state.borrow().accounts.is_empty() || self.load().await.is_err() {
             return;
         }
-        if self.load().await.is_err() {
-            return;
-        }
-        self.add(rows.saturating_mul(ROW_READ_UNITS));
+        self.add(
+            rows.saturating_mul(ROW_READ_UNITS)
+                .saturating_add(FRAME_UNITS),
+        );
         let over = {
             let state = self.state.borrow();
             state.accounts.iter().any(|account| {

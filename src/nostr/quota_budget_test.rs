@@ -278,13 +278,13 @@ fn frame_end(unsaved: u64, saved: bool) -> FrameEnd {
 #[test]
 fn test_check_refuses_from_the_limit_on() {
     block_on(async {
-        let budget = budget_in_units(100);
+        let budget = budget_in_units(104);
         assert_eq!(budget.check().await, Ok(()));
-        budget.charge_reads(49).await;
-        assert_eq!(budget.check().await, Ok(()), "98 units");
-        budget.charge_reads(1).await;
-        assert_eq!(budget.check().await, spent("address"), "100 units");
-        budget.charge_reads(1).await;
+        budget.charge_frame(47).await;
+        assert_eq!(budget.check().await, Ok(()), "99 units");
+        budget.charge_frame(0).await;
+        assert_eq!(budget.check().await, spent("address"), "104 units");
+        budget.charge_frame(0).await;
         assert_eq!(budget.check().await, spent("address"), "past it");
 
         budget.bill_to(Some("b"), None);
@@ -296,20 +296,18 @@ fn test_check_refuses_from_the_limit_on() {
 fn test_reads_are_counted_unsaved_and_writes_save_them() {
     block_on(async {
         let budget = budget_in_units(1_000_000);
-        budget.charge_reads(13).await;
-        assert_eq!(budget.end_frame(), frame_end(26, false));
+        budget.charge_frame(13).await;
+        assert_eq!(budget.end_frame(), frame_end(31, false), "5 + 13 rows");
         assert_eq!(budget.end_frame(), frame_end(0, false), "taken once");
         assert!(budget.storage.data.lock().unwrap().is_empty());
 
-        budget.charge_reads(5).await;
+        budget.charge_frame(5).await;
         budget.charge_writes(2).await.unwrap();
         assert_eq!(budget.end_frame(), frame_end(0, true));
         let budget = woken(&budget);
-        budget.bill_to(Some("a"), None);
-        budget.charge_reads(0).await;
         budget.load().await.unwrap();
         let used = budget.state.borrow().usage.as_ref().unwrap().units["ip:a"];
-        assert_eq!(used, 26 + 10 + 300, "reads saved with the write");
+        assert_eq!(used, 31 + 15 + 300, "frames saved with the write");
     });
 }
 
@@ -327,11 +325,17 @@ fn test_reads_are_saved_past_the_threshold() {
             test_now,
         );
         budget.bill_to(Some("a"), None);
-        budget.charge_reads(25_000).await;
-        assert_eq!(budget.end_frame(), frame_end(50_000, false));
+        budget.charge_frame(24_995).await;
+        assert_eq!(budget.end_frame(), frame_end(49_995, false));
         assert!(budget.storage.put_sizes.borrow().is_empty());
+        budget.charge_frame(0).await;
+        assert_eq!(
+            budget.end_frame(),
+            frame_end(5, false),
+            "50,004: not past yet"
+        );
 
-        budget.charge_reads(1).await;
+        budget.charge_frame(0).await;
         assert_eq!(budget.end_frame(), frame_end(0, true));
         assert_eq!(*budget.storage.put_sizes.borrow(), [1]);
     });
@@ -354,7 +358,7 @@ fn test_restored_units_count_on_wake() {
 
         budget.bill_to(Some("b"), None);
         assert_eq!(budget.check().await, Ok(()), "900 of 1,000");
-        budget.charge_reads(50).await;
+        budget.charge_frame(50).await;
         assert_eq!(budget.check().await, spent("address"));
     });
 }
@@ -365,15 +369,15 @@ fn test_restored_units_count_on_wake() {
 fn test_a_close_saves_what_no_attachment_will_hold() {
     block_on(async {
         let budget = budget_in_units(1_000);
-        budget.charge_reads(400).await; // 800
+        budget.charge_frame(400).await; // 805
         budget.save_for_close().await; // + 100 for the save
         assert_eq!(budget.end_frame(), frame_end(0, true));
 
         let budget = woken(&budget);
         budget.bill_to(Some("a"), None);
         assert_eq!(budget.check().await, Ok(()));
-        budget.charge_reads(50).await;
-        assert_eq!(budget.check().await, spent("address"), "900 + 100");
+        budget.charge_frame(50).await;
+        assert_eq!(budget.check().await, spent("address"), "905 + 105");
     });
 }
 
@@ -384,7 +388,7 @@ fn test_a_new_day_resets_the_unsaved_units() {
     block_on(async {
         set_test_time(LAST_SECOND);
         let budget = budget_in_units(1_000);
-        budget.charge_reads(500).await;
+        budget.charge_frame(500).await;
         assert_eq!(budget.check().await, spent("address"));
         budget.end_frame();
 

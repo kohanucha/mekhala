@@ -1,11 +1,10 @@
-# Daily quota budget (draft)
+# Daily quota budget
 
-**Status: draft, partly implemented.** In place (`QuotaBudget`,
-`src/nostr/quota_budget.rs`): the unit and the new names (#144), writes
-(`write-budget.md`), and rows read, with the refusal at the door and the
-count kept across hibernation (`ReadMeter`, `src/nostr/read_meter.rs`). Not
-implemented yet: the price of a frame and the per-connection limit below. The
-decisions below are made; the open questions are not.
+**Status: implemented.** `QuotaBudget` (`src/nostr/quota_budget.rs`): the
+unit and the names (#144), writes (`write-budget.md`), rows read with the
+count kept across hibernation (`ReadMeter`, `src/nostr/read_meter.rs`, #145),
+and the frame price, the disconnect of a spent client and the
+per-connection limit below. The open questions are not settled.
 
 ## Why
 
@@ -63,8 +62,8 @@ to spend a whole quota.
   the frame is refused before any work (`OK false` for an `EVENT`, `CLOSED`
   for a `REQ`, `NOTICE` otherwise, each `rate-limited:`), except `CLOSE`,
   which always runs. It is parsed only to name the event or subscription in
-  the answer. A frame that passes is charged 2 units per row it read, when it
-  is done (and, once frames are priced, 5 more). A key asked for counts as a
+  the answer. A frame that passes is charged 5 units plus 2 per row it read,
+  when it is done. A key asked for counts as a
   row read whether or not it is found: Cloudflare does not say whether a miss
   is billed. A listing counts the rows it returns, at least one. The overshoot is at most one frame (the costliest `REQ` reads about
   600 rows, 1,200 units, 0.1% of an address's share).
@@ -99,12 +98,24 @@ would write a row per frame. The draft:
 A socket that disappears without a close event loses its unsaved units; the
 orphan sweep only knows its id. That is bounded by 50,000 units per socket.
 
+## A spent client is disconnected
+
+A refused frame still counts as a Durable Object request, so refusing frame
+by frame would let a client over its share keep spending the shared quota: 10
+connections at 120 frames a minute are 1.73M frames a day, 86% of the
+requests at 20:1. The first frame refused at the door is answered, then the
+socket is closed with 1008, and a new connection from an address or network
+over its share gets 429 before it is accepted. That check reads the usage
+once per wake. Reconnecting in a loop still costs a request per attempt;
+only a Cloudflare rate limiting rule in front of the Worker bounds that.
+
 ## The per-connection limit
 
 With the daily share bounding totals, the per-minute limit only has to stop
-short bursts. It would grow with the connection's subscriptions:
-`120 + 20 × subscriptions`, kept in the attachment so it survives
-hibernation. A Hub with 10 apps gets 320 frames a minute, enough for 15
+short bursts. It grows with the connection's subscriptions:
+`CONN_MAX_MESSAGES_PER_MINUTE + 20 × subscriptions`. The count is kept in
+the socket's attachment, updated after each `REQ` and `CLOSE`, so it
+survives hibernation without a read. A Hub with 10 apps gets 320 frames a minute, enough for 15
 transactions; one with 100 apps, 2,120. An attacker can buy subscriptions
 (3 to 5 rows, 300 to 500 units, each), but whatever they send is still
 charged to the daily share.
@@ -138,6 +149,8 @@ People behind one address share its share, as with the write budget.
 3. **Wallet events are not exempt.** A wallet behind an address or network
    over its share has its responses refused until 00:00 UTC: exempting a kind
    would let an attacker send that kind instead.
+4. **A spent client is disconnected (2026-12-26),** and refused at connect,
+   rather than refused frame by frame (see above).
 
 ## Open questions
 

@@ -579,6 +579,12 @@ impl<S: Storage> WalletRegistry<S> {
         self.index.sub_count(conn_id) > 0
     }
 
+    /// The connection's subscriptions in memory: exact once its state is
+    /// loaded, as a `REQ` or `CLOSE` does.
+    pub fn subscription_count(&self, conn_id: u32) -> usize {
+        self.index.sub_count(conn_id)
+    }
+
     /// Whether a subscription of the connection matches `event`. `false` when
     /// its stored state cannot be read.
     pub async fn receives(&mut self, conn_id: u32, event: &Event) -> bool {

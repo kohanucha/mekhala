@@ -50,7 +50,7 @@ Configurable via `wrangler.toml` or environment variables:
 | `CONN_MAX_TOTAL` | `100` | Max concurrent WebSocket connections per DO. When full, the longest-idle connection holding no subscription is closed to free a slot; `0` refuses every connection. |
 | `CONN_MAX_PER_IP` | `10` | Max concurrent connections from one client address (an IPv6 /64 counts as one). At the limit, a new one takes the place of an idle one without subscriptions; `0` disables. |
 | `CONN_MAX_PER_ASN` | `20` | Max concurrent connections from one autonomous system; `0` disables. |
-| `CONN_MAX_MESSAGES_PER_MINUTE` | `120` | Frames a connection may send per minute before it is closed with a `NOTICE`; `0` disables. |
+| `CONN_MAX_MESSAGES_PER_MINUTE` | `120` | Frames a connection may send per minute before it is closed with a `NOTICE`, plus 20 for each subscription it holds; `0` disables. |
 | `CONN_IDLE_TIMEOUT_SECONDS` | `120` | Close connections idle longer than this that hold no subscription; `0` disables this sweep only. |
 | `CONN_SWEEP_SECONDS` | `60` | How often the alarm runs the idle, orphan and info cache sweeps; `0` disables all three. |
 | `CONN_EVICT_MIN_IDLE_SECONDS` | `10` | Minimum idle time before a subscription-less connection may be closed to free a slot. |
@@ -59,7 +59,7 @@ Configurable via `wrangler.toml` or environment variables:
 | `SUB_MAX_FILTERS` | `10` | Max filters in one `REQ` (NIP-11 `max_filters`). `0` refuses every `REQ`. |
 | `SUB_MAX_FILTER_VALUES` | `10` | Max values in one filter field (`ids`, `authors`, `kinds`, `#p`, `#e`). |
 | `SUB_MAX_ROUTING_KEYS` | `1000` | Max routing keys (`authors`/`#p`, `ids`, `#e` values) across all of a connection's subscriptions. |
-| `QUOTA_DAILY_PERCENT_PER_IP` | `10` | Percent of the Free plan's daily quota one client address may use per UTC day, up to 5 decimals (`0.01`). Storage rows written (100 units each, removal included) and read (2 units each) are counted: `10` is 10,000 rows written or 500,000 read. Past it every frame but `CLOSE` is refused as `rate-limited:`. An app whose `REQ` was refused gets its NWC requests refused too when no other subscription would receive the answer. `0` disables. Replaces `WRITE_DAILY_ROWS_PER_IP`, which is no longer read. |
+| `QUOTA_DAILY_PERCENT_PER_IP` | `10` | Percent of the Free plan's daily quota one client address may use per UTC day, up to 5 decimals (`0.01`). Storage rows written (100 units each, removal included) and read (2 units each), and frames (5 units each) are counted: `10` is 10,000 rows written, 500,000 read or 200,000 frames. Past it the next frame but `CLOSE` is refused as `rate-limited:`, the connection is closed, and new connections get 429 until 00:00 UTC. An app whose `REQ` was refused gets its NWC requests refused too when no other subscription would receive the answer. `0` disables. Replaces `WRITE_DAILY_ROWS_PER_IP`, which is no longer read. |
 | `QUOTA_DAILY_PERCENT_PER_ASN` | `20` | The same for one autonomous system; `0` disables. Replaces `WRITE_DAILY_ROWS_PER_ASN`. |
 | `EVENT_MAX_TAGS` | `10` | Max tags on one event. |
 | `EVENT_MAX_CONTENT_BYTES` | `98304` | Max event `content` size in bytes. Covers the largest NIP-44 payload (87,472 base64 chars) plus the JSON envelope. |

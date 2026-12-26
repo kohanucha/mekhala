@@ -1,7 +1,7 @@
 use crate::cloudflare::config::CloudflareConfig;
 use crate::cloudflare::connection::{
-    admit, attachment_of, is_open, reserve_id_block, Admission, AdmissionLimits, Attachment,
-    ConnectionRegistry,
+    admit, attachment_of, is_open, message_limit, reserve_id_block, Admission, AdmissionLimits,
+    Attachment, ConnectionRegistry,
 };
 use crate::cloudflare::create_cors_response;
 use crate::cloudflare::identity::{self, ClientIdentity};
@@ -9,9 +9,9 @@ use crate::log_debug;
 use crate::log_error;
 use crate::log_info;
 use crate::log_warn;
-use crate::nostr::engine::{EngineResponse, NostrEngine};
-use crate::nostr::quota_budget::FrameEnd;
+use crate::nostr::engine::{EngineResponse, FrameOutcome, NostrEngine};
 use crate::nostr::wallet_registry::Storage;
+use crate::nostr::RelayError;
 use futures::lock::Mutex;
 use js_sys::{Object, Reflect};
 use serde::Serialize;
@@ -270,8 +270,13 @@ impl DurableObject for CloudflareTransport {
                 client.as_ref().and_then(|client| client.asn),
             );
             let responses = engine.handle_frame(connection_id, &text).await;
-            self.record_unsaved(&websocket, engine.quota_budget().end_frame());
+            let frame = engine.end_frame();
+            self.record_frame(&websocket, frame);
             self.process_responses(responses, &mut engine).await?;
+            if frame.spent {
+                // Refusing frame by frame would still spend a request on each.
+                let _ = websocket.close(Some(1008), Some("daily quota share spent"));
+            }
 
             Ok(())
         } else {
@@ -326,11 +331,12 @@ impl CloudflareTransport {
         let Some(id) = self.connections.borrow().identify(websocket) else {
             return true;
         };
-        let decision = self.connections.borrow_mut().admit_message(
-            id,
-            crate::util::now(),
-            self.config.message_rate_limit_per_minute,
-        );
+        let subscriptions = attachment_of(websocket).map_or(0, |client| client.subscriptions);
+        let limit = message_limit(self.config.message_rate_limit_per_minute, subscriptions);
+        let decision = self
+            .connections
+            .borrow_mut()
+            .admit_message(id, crate::util::now(), limit);
         let crate::util::window::Admission::Limited { retry_after } = decision else {
             return true;
         };
@@ -338,7 +344,7 @@ impl CloudflareTransport {
         log_warn!(
             "conn={} exceeded {} messages in a window; closing it",
             id,
-            self.config.message_rate_limit_per_minute
+            limit
         );
         let _ = websocket.send_with_str(
             crate::nostr::RelayMessage::Notice(format!("rate limited, retry in {retry_after}s"))
@@ -412,6 +418,7 @@ impl CloudflareTransport {
             asn: identity.asn,
             last_seen: now,
             unsaved: 0,
+            subscriptions: 0,
         };
 
         let admission = admit(&existing, open, &candidate, &limits);
@@ -421,6 +428,10 @@ impl CloudflareTransport {
                 limits.per_asn
             );
             return Response::error("Too Many Requests", 429);
+        }
+
+        if let Some(refusal) = self.quota_refusal(&candidate).await {
+            return refusal;
         }
 
         // Before taking an id, so a refused client costs no storage write.
@@ -685,17 +696,38 @@ impl CloudflareTransport {
             let budget = engine.quota_budget();
             budget.bill_to(client.ip_tag.as_deref(), client.asn);
             budget.save_for_close().await;
-            self.record_unsaved(ws, budget.end_frame());
+            let frame = FrameOutcome {
+                budget: budget.end_frame(),
+                ..FrameOutcome::default()
+            };
+            self.record_frame(ws, frame);
         }
         self.end_connection(&mut engine, id).await;
     }
 
-    /// Keeps the units a frame left unsaved in its socket's attachment. After
-    /// a save, every attachment's units are counted and go back to 0.
-    fn record_unsaved(&self, ws: &WebSocket, end: FrameEnd) {
-        let Some(mut own) = attachment_of(ws) else {
+    /// A client whose quota share is spent gets 429 instead of a socket, so
+    /// it pays one request per attempt rather than one per frame.
+    async fn quota_refusal(&self, client: &Attachment) -> Option<Result<Response>> {
+        let engine = self.engine.lock().await;
+        let budget = engine.quota_budget();
+        budget.bill_to(client.ip_tag.as_deref(), client.asn);
+        let checked = budget.check().await;
+        budget.bill_to(None, None);
+        match checked {
+            Ok(()) => None,
+            Err(RelayError::RateLimited(_)) => Some(Response::error("Too Many Requests", 429)),
+            Err(_) => Some(Response::error("Service Unavailable", 503)),
+        }
+    }
+
+    /// Keeps in the socket's attachment the units a frame left unsaved and
+    /// the subscriptions it left. After a save, every attachment's units are
+    /// counted and go back to 0.
+    fn record_frame(&self, ws: &WebSocket, frame: FrameOutcome) {
+        let Some(own) = attachment_of(ws) else {
             return;
         };
+        let end = frame.budget;
         if end.saved {
             for other in self.state.get_websockets() {
                 let Some(mut attachment) = attachment_of(&other) else {
@@ -708,10 +740,13 @@ impl CloudflareTransport {
             }
         }
         let kept = if end.saved { 0 } else { own.unsaved };
-        let unsaved = kept.saturating_add(end.unsaved);
-        if unsaved != own.unsaved {
-            own.unsaved = unsaved;
-            serialize(ws, &own);
+        let updated = Attachment {
+            unsaved: kept.saturating_add(end.unsaved),
+            subscriptions: frame.subscriptions.unwrap_or(own.subscriptions),
+            ..own.clone()
+        };
+        if updated != own {
+            serialize(ws, &updated);
         }
     }
 

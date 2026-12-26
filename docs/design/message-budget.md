@@ -3,8 +3,10 @@
 The per-connection budget every client frame is charged against.
 
 Every WebSocket frame a client sends is charged against a per-connection budget
-(`CONN_MAX_MESSAGES_PER_MINUTE`, default 120) before it is parsed or allowed to
-touch storage. Past the budget the relay sends one `NOTICE` ("rate limited,
+(`CONN_MAX_MESSAGES_PER_MINUTE`, default 120, plus 20 for each subscription
+the connection holds, so a wallet serving many apps is not cut off) before it
+is parsed or allowed to touch storage. The subscription count is kept in the
+socket's attachment and updated after each `REQ` and `CLOSE`. Past the budget the relay sends one `NOTICE` ("rate limited,
 retry in Ns") and closes with 1008; the caller stops there, so nothing is
 parsed, no signature is checked, and no storage operation is issued. Frames
 that arrive after the close are dropped without a log line.
