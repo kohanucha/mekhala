@@ -147,6 +147,17 @@ The five default labels, each named after its role. See `docs/agents/triage-labe
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Pull requests and merging
+
+- An agent may merge a PR it opened once the required checks (`Tests`,
+  `MSRV`) have passed: squash, through the GitHub MCP tools. Never on a
+  failed or pending check; report it instead.
+- Opening a PR, committing and pushing still need the user's ask.
+- After the merge, wait for `build-and-deploy.yml` on `main` to succeed, then
+  run the smoke test (`node test/smoke.js <host>`).
+- `main` requires `Tests` and `MSRV`; if job names in `pr.yml` change, the
+  required checks in GitHub settings must change too.
+
 ## Testing Conventions
 
 ### Test file layout
